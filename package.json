@@ -1,0 +1,15 @@
+{
+  "name": "perfdesigner",
+  "version": "1.0.0",
+  "private": true,
+  "license": "MIT-0",
+  "author": "Brian Nedergaard",
+  "description": "Perfboard layout editor in a single HTML file",
+  "scripts": {
+    "test": "playwright test",
+    "examples": "node scripts/build-examples.mjs"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.65.1"
+  }
+}

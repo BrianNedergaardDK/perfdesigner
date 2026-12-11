@@ -1,0 +1,3882 @@
+<!DOCTYPE html>
+<!--
+	Perf designer: a perfboard layout editor in one HTML file.
+	Vibe coded by Brian Nedergaard with Claude Opus 5.5.
+	License: MIT-0 (MIT No Attribution). Do whatever you like with it; it comes without warranty.
+-->
+<html lang="en">
+
+<head>
+	<meta charset="utf-8">
+	<title>Perf designer</title>
+	<style>
+		:root {
+			--background-color: white;
+			--panel-color: #f6f6f4;
+			--line-color: lightgrey;
+			--font-color: black;
+			--muted-color: #666;
+			--accent-color: #1e6fd9;
+			--hover-color: #e6effb;
+			--warning-color: #d62828;
+			--ok-color: #2a9d8f;
+			--canvas-color: #59646c;
+			scrollbar-color: var(--line-color) var(--panel-color);
+			scrollbar-width: thin;
+		}
+
+		[hidden] {
+			display: none !important;
+		}
+
+		button,
+		input,
+		select,
+		textarea {
+			font: inherit;
+		}
+
+		button {
+			cursor: pointer;
+		}
+	</style>
+
+	<!-- #region Base classes -->
+
+	<script>
+		const SVGNS = 'http://www.w3.org/2000/svg';
+
+		// Creates an SVG element with attributes and appends it to parent.
+		function svgEl(parent, tag, attrs = {}) {
+			const el = document.createElementNS(SVGNS, tag);
+			for (const [k, v] of Object.entries(attrs))
+				if (v !== undefined && v !== null)
+					el.setAttribute(k, v);
+			parent?.appendChild(el);
+			return el;
+		}
+
+		class ControlBase extends HTMLElement {
+
+			#initialized = false;
+
+			createElement(parent, tagName, htmlClass) {
+				let result = document.createElement(tagName);
+				(parent ?? this).appendChild(result);
+				if (htmlClass)
+					result.classList.add(htmlClass);
+				return result;
+			}
+
+			connectedCallback() {
+				if (this.#initialized)
+					return;
+				this.#initialized = true;
+				this.init();
+			}
+
+			onDataChanged(func) {
+				Store.events.addEventListener('change', e => func(e.detail));
+			}
+
+			onEditor(type, func) {
+				Editor.events.addEventListener(type, e => func(e.detail));
+			}
+
+			init() { } // abstract
+		}
+	</script>
+
+	<!-- #endregion -->
+	<!-- #region Popup Base -->
+
+	<style>
+		dialog.popup {
+			border: 1px solid var(--line-color);
+			border-radius: 0.4em;
+			padding: 0;
+			min-width: 26em;
+			max-width: 90vw;
+			max-height: 90vh;
+			box-shadow: 0 0.4em 1.6em rgba(0, 0, 0, 0.3);
+			color: var(--font-color);
+		}
+
+		dialog.popup::backdrop {
+			background: rgba(0, 0, 0, 0.25);
+		}
+
+		.popupHeader {
+			display: flex;
+			align-items: center;
+			justify-content: space-between;
+			padding: 0.6em 0.9em;
+			border-bottom: 1px solid var(--line-color);
+			font-weight: bold;
+		}
+
+		.popupClose {
+			border: none;
+			background: none;
+			font-size: 1.1em;
+		}
+
+		.popupBody {
+			padding: 0.9em;
+			display: grid;
+			grid-template-columns: auto 1fr;
+			gap: 0.5em 0.8em;
+			align-items: center;
+			overflow: auto;
+		}
+
+		.popupBody .full {
+			grid-column: 1 / -1;
+		}
+
+		.popupBody .hint {
+			grid-column: 1 / -1;
+			color: var(--muted-color);
+			font-size: 0.9em;
+		}
+
+		.popupBody .message {
+			grid-column: 1 / -1;
+			min-height: 1.2em;
+		}
+
+		.popupBody .message.error {
+			color: var(--warning-color);
+		}
+
+		.popupFooter {
+			display: flex;
+			justify-content: flex-end;
+			gap: 0.5em;
+			padding: 0.6em 0.9em;
+			border-top: 1px solid var(--line-color);
+		}
+
+		.popupFooter button {
+			padding: 0.3em 0.9em;
+		}
+	</style>
+
+	<script>
+		// Base for all popups. Subclasses build the content in build() and update it in refresh() (called by show()).
+		class PopupBase extends ControlBase {
+
+			#dialog;
+			#title;
+			#body;
+			#footer;
+			#message;
+
+			get dialog() { return this.#dialog; }
+			get body() { return this.#body; }
+			get footer() { return this.#footer; }
+			get isOpen() { return this.#dialog.open; }
+			set caption(v) { this.#title.textContent = v; }
+
+			init() {
+				this.#dialog = this.createElement(this, 'dialog', 'popup');
+				const head = this.createElement(this.#dialog, 'div', 'popupHeader');
+				this.#title = this.createElement(head, 'span', 'popupTitle');
+				const close = this.createElement(head, 'button', 'popupClose');
+				close.type = 'button';
+				close.textContent = '✕';
+				close.title = 'Close';
+				close.addEventListener('click', () => this.close());
+				this.#body = this.createElement(this.#dialog, 'div', 'popupBody');
+				this.#message = document.createElement('div');
+				this.#message.classList.add('message');
+				this.#footer = this.createElement(this.#dialog, 'div', 'popupFooter');
+				this.build();
+				this.#body.appendChild(this.#message);
+			}
+
+			show() {
+				this.showMessage('');
+				this.refresh();
+				if (!this.#dialog.open)
+					this.#dialog.showModal();
+			}
+
+			close() {
+				if (this.#dialog.open)
+					this.#dialog.close();
+			}
+
+			showMessage(text, isError = false) {
+				this.#message.textContent = text;
+				this.#message.classList.toggle('error', isError);
+				this.#body.appendChild(this.#message); // always at the bottom
+			}
+
+			addButton(parent, text, onClick, htmlClass) {
+				const b = this.createElement(parent, 'button', htmlClass);
+				b.type = 'button';
+				b.textContent = text;
+				b.addEventListener('click', onClick);
+				return b;
+			}
+
+			addField(parent, label, tagName = 'input', type = 'text') {
+				const l = this.createElement(parent, 'label');
+				l.textContent = label;
+				const f = this.createElement(parent, tagName);
+				if (tagName === 'input')
+					f.type = type;
+				const id = Store.newId('f');
+				f.id = id;
+				l.htmlFor = id;
+				return f;
+			}
+
+			build() { } // abstract
+			refresh() { } // abstract
+		}
+
+		// Files. The elements go into the open dialog, since the rest of the page is inert while a modal dialog is open.
+		class FileHelper {
+
+			static #host() {
+				return document.querySelector('dialog[open]') ?? document.body;
+			}
+
+			static download(filename, text, type = 'application/json') {
+				const a = document.createElement('a');
+				a.href = URL.createObjectURL(new Blob([text], { type }));
+				a.download = filename;
+				a.style.display = 'none';
+				this.#host().appendChild(a);
+				a.click();
+				a.remove();
+				setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+			}
+
+			static pick(accept, multiple = false) {
+				return new Promise(resolve => {
+					const input = document.createElement('input');
+					input.type = 'file';
+					input.accept = accept;
+					input.multiple = multiple;
+					input.style.display = 'none';
+					input.addEventListener('change', () => { resolve([...input.files]); input.remove(); });
+					input.addEventListener('cancel', () => { resolve([]); input.remove(); });
+					this.#host().appendChild(input);
+					input.click();
+				});
+			}
+
+			static async copyText(text) {
+				try {
+					await navigator.clipboard.writeText(text);
+					return true;
+				} catch {
+					return false;
+				}
+			}
+		}
+	</script>
+
+	<!-- #endregion -->
+	<!-- #region Component catalogue -->
+
+	<script>
+		// Component catalogue. All dimensions are in holes (1 = 2.54 mm), and pin 1 is at (0,0) before rotation.
+		// Type definition: { name, prefix, valueLabel, params: { key: { label, kind: select|int|text|textarea, options, min, max, def } },
+		//   pins(p) -> [ {x, y, name?, square?} ], bounds(p) -> {x0,y0,x1,y1}, draw(d, p), bridges?(p) -> [[i, j]] (pins connected internally),
+		//   summary?(p) -> short text for the parts list, pinFill? }
+		// Variants (e.g. ceramic 2.54/5.08 mm) are the same type with different parameters; the palette (PALETTE) lists the common ones.
+		const opts = list => list.map(v => Array.isArray(v) ? { v: v[0], label: v[1] } : { v, label: String(v) });
+		const mm = holes => `${(holes * 2.54).toFixed(2).replace(/\.?0+$/, '')} mm`;
+
+		// Resistor colour code. Values are written like 470, 4.7k, 4k7, 1M or 2R2 (an optional Ω or "ohm" is ignored).
+		// 4 bands: 2 digits, multiplier, tolerance. 5 bands: 3 digits, multiplier, tolerance.
+		class ColourCode {
+
+			static COLOURS = [
+				{ key: 'black', name: 'Black', hex: '#111111', digit: 0, exp: 0 },
+				{ key: 'brown', name: 'Brown', hex: '#7b3f00', digit: 1, exp: 1, tol: 1 },
+				{ key: 'red', name: 'Red', hex: '#d62828', digit: 2, exp: 2, tol: 2 },
+				{ key: 'orange', name: 'Orange', hex: '#f77f00', digit: 3, exp: 3 },
+				{ key: 'yellow', name: 'Yellow', hex: '#f2c200', digit: 4, exp: 4 },
+				{ key: 'green', name: 'Green', hex: '#2a9d48', digit: 5, exp: 5, tol: 0.5 },
+				{ key: 'blue', name: 'Blue', hex: '#1d4ed8', digit: 6, exp: 6, tol: 0.25 },
+				{ key: 'violet', name: 'Violet', hex: '#8e44ad', digit: 7, exp: 7, tol: 0.1 },
+				{ key: 'grey', name: 'Grey', hex: '#8a8f94', digit: 8, exp: 8, tol: 0.05 },
+				{ key: 'white', name: 'White', hex: '#f5f5f5', digit: 9, exp: 9 },
+				{ key: 'gold', name: 'Gold', hex: '#c9a227', exp: -1, tol: 5 },
+				{ key: 'silver', name: 'Silver', hex: '#c0c6cc', exp: -2, tol: 10 },
+			];
+			static #units = { r: 1, k: 1e3, m: 1e6, g: 1e9 };
+
+			static get(key) {
+				return this.COLOURS.find(c => c.key === key);
+			}
+
+			static parse(text) { // ohms, or null if the text is not a resistance
+				const t = String(text ?? '').trim().toLowerCase().replace(/\s+/g, '').replace(/(ω|ohms?)$/, '').replace(',', '.');
+				let m = t.match(/^(\d+)([rkmg])(\d+)$/);
+				if (m)
+					return Number(`${m[1]}.${m[3]}`) * this.#units[m[2]];
+				m = t.match(/^(\d+(?:\.\d+)?|\.\d+)([rkmg])?$/);
+				return m ? Number(m[1]) * (m[2] ? this.#units[m[2]] : 1) : null;
+			}
+
+			static format(ohms) { // 4700 -> '4.7k'
+				const [unit, div] = ohms >= 1e9 ? ['G', 1e9] : ohms >= 1e6 ? ['M', 1e6] : ohms >= 1e3 ? ['k', 1e3] : ['', 1];
+				return `${Number((ohms / div).toPrecision(6))}${unit}`;
+			}
+
+			// Bands (4 or 5) for a value: { digits: [keys], mult: key, exact }, or null if it is out of range
+			static encode(ohms, bands) {
+				const n = bands - 2; // significant digits
+				if (!(ohms > 0))
+					return null;
+				let e = Math.floor(Math.log10(ohms) + 1e-9) - (n - 1);
+				let m = Math.round(ohms / 10 ** e);
+				if (m >= 10 ** n) {
+					m = Math.round(m / 10);
+					e++;
+				}
+				if (e < -2 || e > 9)
+					return null;
+				return {
+					digits: String(m).padStart(n, '0').split('').map(d => this.COLOURS[Number(d)].key),
+					mult: this.COLOURS.find(c => c.exp === e).key,
+					exact: Math.abs(m * 10 ** e - ohms) < ohms * 1e-9,
+				};
+			}
+
+			static decode(digits, mult) {
+				return Number(digits.map(k => this.get(k).digit).join('')) * 10 ** this.get(mult).exp;
+			}
+
+			// Band colours (hex) for drawing a resistor, or null if the value is not a resistance
+			static bands(value, p) {
+				const e = this.encode(this.parse(value), p.bands);
+				return e ? [...e.digits, e.mult, p.tol].map(k => this.get(k).hex) : null;
+			}
+		}
+
+		// Shared by both resistor types; edited with the colour-code picker rather than as plain fields
+		const RES_PARAMS = {
+			bands: { label: 'Bands', kind: 'select', def: 4, hidden: true, options: opts([[4, '4 bands'], [5, '5 bands']]) },
+			tol: { label: 'Tolerance', kind: 'select', def: 'gold', hidden: true, options: opts(ColourCode.COLOURS.filter(c => c.tol).map(c => [c.key, `±${c.tol} % (${c.name.toLowerCase()})`])) },
+		};
+		const tolText = p => `±${ColourCode.get(p.tol).tol} %`;
+
+		// Printed code on ceramic and film capacitors: two digits and a multiplier in pF (104 = 10 × 10⁴ pF = 100 nF),
+		// often followed by a tolerance letter (104K = ±10 %). Values are written like 22p, 100n, 4n7, 0.1µ or 4.7uF.
+		class CapCode {
+
+			static TOLERANCES = [
+				{ key: '', label: 'Not marked' }, { key: 'F', label: 'F  ±1 %' }, { key: 'G', label: 'G  ±2 %' }, { key: 'J', label: 'J  ±5 %' },
+				{ key: 'K', label: 'K  ±10 %' }, { key: 'M', label: 'M  ±20 %' }, { key: 'Z', label: 'Z  +80/−20 %' },
+			];
+			static #units = { p: 1, n: 1e3, u: 1e6, m: 1e9 };
+
+			static parse(text) { // pF, or null if the text is not a capacitance
+				const t = String(text ?? '').trim().toLowerCase().replace(/\s+/g, '').replace(/[µμ]/g, 'u').replace(/f$/, '').replace(',', '.');
+				let m = t.match(/^(\d+)([pnum])(\d+)$/);
+				if (m)
+					return Number(`${m[1]}.${m[3]}`) * this.#units[m[2]];
+				m = t.match(/^(\d+(?:\.\d+)?|\.\d+)([pnum])$/);
+				return m ? Number(m[1]) * this.#units[m[2]] : null;
+			}
+
+			static format(pf) { // 100000 -> '100nF'
+				const [unit, div] = pf >= 1e6 ? ['µ', 1e6] : pf >= 1e3 ? ['n', 1e3] : ['p', 1];
+				return `${Number((pf / div).toPrecision(6))}${unit}F`;
+			}
+
+			// { code: '104', digits: 10, exp: 4, exact }, or null if it is out of range
+			static encode(pf) {
+				if (!(pf > 0))
+					return null;
+				let e = Math.floor(Math.log10(pf) + 1e-9) - 1, m = Math.round(pf / 10 ** e);
+				if (m >= 100) {
+					m = Math.round(m / 10);
+					e++;
+				}
+				if (e < -2 || e > 6)
+					return null;
+				return { code: `${String(m).padStart(2, '0')}${e < 0 ? e + 10 : e}`, digits: m, exp: e, exact: Math.abs(m * 10 ** e - pf) < pf * 1e-9 };
+			}
+
+			static decode(code) { // '104K' -> { pf: 100000, tol: 'K' }, or null
+				const m = String(code ?? '').trim().toUpperCase().match(/^(\d)(\d)([0-689])\s*([FGJKMZ])?$/);
+				if (!m)
+					return null;
+				const e = Number(m[3]) >= 8 ? Number(m[3]) - 10 : Number(m[3]);
+				return { pf: Number(m[1] + m[2]) * 10 ** e, tol: m[4] ?? null };
+			}
+
+			static mark(value, p) { // the text printed on the body, or null
+				const e = this.encode(this.parse(value));
+				return e ? e.code + (p.tolLetter ?? '') : null;
+			}
+		}
+
+		// The value as stored and shown: resistances get Ω, capacitances p/n/µ and F. Other text is kept as typed.
+		class Values {
+
+			static normalize(type, text) {
+				const t = String(text ?? '').trim();
+				if (type === 'res' || type === 'res_v') {
+					const v = ColourCode.parse(t);
+					return v === null ? t : `${ColourCode.format(v)}Ω`;
+				}
+				if (type.startsWith('cap_')) {
+					const v = CapCode.parse(t);
+					return v === null ? t.replace(/(\d)u(?=f|\s|$)/gi, '$1µ') : CapCode.format(v);
+				}
+				return t;
+			}
+
+			// true when the body itself carries the value (bands or a code), so the label goes beside it
+			static marked(part) {
+				const p = Footprints.params(part);
+				return part.type === 'res' ? !!ColourCode.bands(part.value, p)
+					: part.type === 'cap_cer' || part.type === 'cap_film' ? !!CapCode.mark(part.value, p) : false;
+			}
+		}
+
+		const CAP_TOL = { tolLetter: { label: 'Tolerance', kind: 'select', def: '', hidden: true, options: opts(CapCode.TOLERANCES.map(t => [t.key, t.label])) } };
+		const capSummary = p => mm(p.pitch) + (p.tolLetter ? `, ${CapCode.TOLERANCES.find(t => t.key === p.tolLetter).label.slice(3)}` : '');
+
+		class Footprints {
+
+			static TYPES = {
+				res: {
+					name: 'Resistor, horizontal', prefix: 'R', valueLabel: 'Value',
+					params: { span: { label: 'Lead spacing', kind: 'select', def: 4, options: opts([3, 4, 5, 6, 7, 8, 10].map(n => [n, `${n} holes (${mm(n)})`])) }, ...RES_PARAMS },
+					pins: p => [{ x: 0, y: 0 }, { x: p.span, y: 0 }],
+					bounds: p => ({ x0: -0.3, y0: -0.42, x1: p.span + 0.3, y1: 0.42 }),
+					draw: (d, p, value) => {
+						d.line(0, 0, p.span, 0);
+						const l = Math.min(2.5, p.span - 0.8), x = (p.span - l) / 2;
+						d.rect(x, -0.36, l, 0.72, '#e8d3a2', { rx: 0.22 });
+						ColourCode.bands(value, p)?.forEach((hex, i, all) => {
+							const f = i === all.length - 1 ? 0.78 : 0.16 + i * (all.length === 5 ? 0.13 : 0.15);
+							d.rect(x + l * f, -0.36, l * 0.08, 0.72, hex, { stroke: 'none' });
+						});
+					},
+					summary: p => `${p.span} holes, ${tolText(p)}`,
+				},
+				res_v: {
+					name: 'Resistor, vertical', prefix: 'R', valueLabel: 'Value', params: { ...RES_PARAMS },
+					pins: () => [{ x: 0, y: 0 }, { x: 1, y: 0 }],
+					bounds: () => ({ x0: -0.48, y0: -0.48, x1: 1.3, y1: 0.48 }),
+					draw: d => {
+						d.line(0, 0, 1, 0);
+						d.circle(0, 0, 0.45, '#e8d3a2');
+					},
+					summary: p => tolText(p),
+				},
+				pot: {
+					name: 'Trimmer / potentiometer', prefix: 'RV', valueLabel: 'Value',
+					params: { pitch: { label: 'Lead spacing', kind: 'select', def: 1, options: opts([[1, '2.54 mm (trimmer)'], [2, '5.08 mm (potentiometer)']]) } },
+					pins: p => [{ x: 0, y: 0 }, { x: p.pitch, y: 0 }, { x: 2 * p.pitch, y: 0 }],
+					bounds: p => ({ x0: -0.55, y0: p.pitch == 1 ? -1.25 : -3.4, x1: 2 * p.pitch + 0.55, y1: 0.6 }),
+					draw: (d, p) => {
+						const b = Footprints.TYPES.pot.bounds(p);
+						d.rect(b.x0, b.y0, b.x1 - b.x0, b.y1 - b.y0, '#3a6ea5', { rx: 0.15 });
+						const r = Math.min(b.x1 - b.x0, b.y1 - b.y0) * 0.3;
+						d.circle(p.pitch, (b.y0 + b.y1) / 2, r, '#dfe7ef');
+						d.line(p.pitch - r * 0.7, (b.y0 + b.y1) / 2, p.pitch + r * 0.7, (b.y0 + b.y1) / 2, '#555', 0.08);
+					},
+					summary: p => mm(p.pitch),
+				},
+				cap_cer: {
+					name: 'Capacitor, ceramic', prefix: 'C', valueLabel: 'Value',
+					params: { pitch: { label: 'Lead spacing', kind: 'select', def: 1, options: opts([[1, '2.54 mm'], [2, '5.08 mm']]) }, ...CAP_TOL },
+					pins: p => [{ x: 0, y: 0 }, { x: p.pitch, y: 0 }],
+					bounds: p => ({ x0: -0.4, y0: -0.42, x1: p.pitch + 0.4, y1: 0.42 }),
+					draw: (d, p, value) => {
+						d.rect(-0.35, -0.38, p.pitch + 0.7, 0.76, '#e09f3e', { rx: 0.38 });
+						const code = CapCode.mark(value, p);
+						if (code)
+							d.text(p.pitch / 2, 0, code, Math.min(0.42, (p.pitch + 0.4) / code.length * 1.6), '#3a2508');
+					},
+					summary: capSummary,
+				},
+				cap_film: {
+					name: 'Capacitor, film', prefix: 'C', valueLabel: 'Value',
+					params: { pitch: { label: 'Lead spacing', kind: 'select', def: 2, options: opts([2, 3, 4, 6].map(n => [n, mm(n)])) }, ...CAP_TOL },
+					pins: p => [{ x: 0, y: 0 }, { x: p.pitch, y: 0 }],
+					bounds: p => ({ x0: -0.45, y0: -0.55, x1: p.pitch + 0.45, y1: 0.55 }),
+					draw: (d, p, value) => {
+						d.rect(-0.45, -0.55, p.pitch + 0.9, 1.1, '#c1121f', { rx: 0.1 });
+						const code = CapCode.mark(value, p);
+						if (code)
+							d.text(p.pitch / 2, 0, code, 0.5, '#fff');
+					},
+					summary: capSummary,
+				},
+				cap_elec: {
+					name: 'Capacitor, electrolytic', prefix: 'C', valueLabel: 'Value',
+					params: {
+						pitch: { label: 'Lead spacing', kind: 'select', def: 1, options: opts([[1, '2.0–2.54 mm'], [2, '5.08 mm'], [3, '7.62 mm']]) },
+						diam: { label: 'Diameter', kind: 'select', def: 5, options: opts([4, 5, 6.3, 8, 10, 12.5, 16].map(n => [n, `${n} mm`])) },
+					},
+					pins: p => [{ x: 0, y: 0, name: '+', square: true }, { x: p.pitch, y: 0, name: '−' }],
+					bounds: p => {
+						const r = Math.max(p.diam / 5.08, p.pitch / 2 + 0.3), cx = p.pitch / 2;
+						return { x0: cx - r, y0: -r, x1: cx + r, y1: r };
+					},
+					draw: (d, p) => {
+						const r = p.diam / 5.08, cx = p.pitch / 2, k = 0.5, h = r * Math.sqrt(1 - k * k);
+						d.circle(cx, 0, r, '#1d3557');
+						d.path(`M ${cx + r * k} ${-h} A ${r} ${r} 0 0 1 ${cx + r * k} ${h} Z`, '#a8dadc', { stroke: 'none' });
+					},
+					summary: p => `Ø${p.diam} mm, ${mm(p.pitch)}`,
+				},
+				diode: {
+					name: 'Diode', prefix: 'D', valueLabel: 'Type',
+					params: { span: { label: 'Lead spacing', kind: 'select', def: 4, options: opts([3, 4, 5, 6, 8].map(n => [n, `${n} holes (${mm(n)})`])) } },
+					pins: p => [{ x: 0, y: 0, name: 'A' }, { x: p.span, y: 0, name: 'K' }],
+					bounds: p => ({ x0: -0.3, y0: -0.38, x1: p.span + 0.3, y1: 0.38 }),
+					draw: (d, p) => {
+						d.line(0, 0, p.span, 0);
+						const l = Math.min(2.0, p.span - 0.9), x = (p.span - l) / 2;
+						d.rect(x, -0.3, l, 0.6, '#222');
+						d.rect(x + l * 0.72, -0.3, l * 0.13, 0.6, '#ccc', { stroke: 'none' });
+					},
+					summary: p => `${p.span} holes`,
+				},
+				led: {
+					name: 'LED', prefix: 'D', valueLabel: 'Text',
+					params: {
+						diam: { label: 'Size', kind: 'select', def: 5, options: opts([[3, '3 mm'], [5, '5 mm']]) },
+						color: { label: 'Colour', kind: 'select', def: '#e63946', options: opts([['#e63946', 'Red'], ['#2a9d8f', 'Green'], ['#ffd60a', 'Yellow'], ['#3a86ff', 'Blue'], ['#f1f1f1', 'White']]) },
+					},
+					pins: () => [{ x: 0, y: 0, name: 'A' }, { x: 1, y: 0, name: 'K' }],
+					bounds: p => {
+						const r = p.diam / 5.08 + 0.1;
+						return { x0: 0.5 - r, y0: -r, x1: 0.5 + r, y1: r };
+					},
+					draw: (d, p) => {
+						const r = p.diam / 5.08 + 0.1, fx = 0.5 + r * 0.82, h = r * Math.sqrt(1 - 0.82 * 0.82);
+						d.path(`M ${fx} ${-h} A ${r} ${r} 0 1 0 ${fx} ${h} Z`, p.color, { opacity: 0.85 });
+					},
+					summary: p => `${p.diam} mm ${opts([['#e63946', 'red'], ['#2a9d8f', 'green'], ['#ffd60a', 'yellow'], ['#3a86ff', 'blue'], ['#f1f1f1', 'white']]).find(o => o.v == p.color)?.label ?? ''}`,
+				},
+				to92: {
+					name: 'Transistor TO-92', prefix: 'Q', valueLabel: 'Type', params: {},
+					pins: () => [{ x: 0, y: 0 }, { x: 1, y: 0 }, { x: 2, y: 0 }],
+					bounds: () => ({ x0: -0.5, y0: -0.72, x1: 2.5, y1: 0.5 }),
+					draw: d => d.path('M -0.45 0.45 A 1.5 1.5 0 0 1 2.45 0.45 Z', '#222'),
+				},
+				to220: {
+					name: 'TO-220 (regulator, MOSFET)', prefix: 'U', valueLabel: 'Type', params: {},
+					pins: () => [{ x: 0, y: 0 }, { x: 1, y: 0 }, { x: 2, y: 0 }],
+					bounds: () => ({ x0: -1, y0: -0.9, x1: 3, y1: 0.45 }),
+					draw: d => {
+						d.rect(-0.97, -0.88, 3.94, 0.36, '#aab1b8');
+						d.rect(-0.97, -0.55, 3.94, 0.97, '#222');
+					},
+				},
+				dip: {
+					name: 'IC (DIP)', prefix: 'U', valueLabel: 'Type', pinFill: '#c8ccd0',
+					params: {
+						pins: { label: 'Pins', kind: 'select', def: 8, options: opts([4, 6, 8, 14, 16, 18, 20, 24, 28, 32, 40]) },
+						width: { label: 'Width', kind: 'select', def: 3, options: opts([[3, '0.3" (7.62 mm)'], [6, '0.6" (15.24 mm)']]) },
+					},
+					pins: p => {
+						const m = p.pins / 2, w = p.width, list = [];
+						for (let i = 0; i < m; i++)
+							list.push({ x: 0, y: i, square: i == 0 });
+						for (let i = 0; i < m; i++)
+							list.push({ x: w, y: m - 1 - i });
+						return list;
+					},
+					bounds: p => ({ x0: -0.4, y0: -0.65, x1: p.width + 0.4, y1: p.pins / 2 - 1 + 0.65 }),
+					draw: (d, p) => {
+						const m = p.pins / 2, w = p.width;
+						d.rect(0.3, -0.6, w - 0.6, m - 1 + 1.2, '#2b2b2b', { rx: 0.08 });
+						d.path(`M ${w / 2 - 0.3} -0.6 A 0.3 0.3 0 0 0 ${w / 2 + 0.3} -0.6 Z`, '#555', { stroke: 'none' });
+					},
+					summary: p => `DIP-${p.pins}, ${p.width == 3 ? '0.3"' : '0.6"'}`,
+				},
+				header: {
+					name: 'Pin header', prefix: 'J', valueLabel: 'Text', pinFill: '#d4af37',
+					params: {
+						n: { label: 'Pins per row', kind: 'int', def: 4, min: 1, max: 40 },
+						rows: { label: 'Rows', kind: 'select', def: 1, options: opts([1, 2]) },
+					},
+					pins: p => Footprints.gridPins(p.n, p.rows),
+					bounds: p => ({ x0: -0.5, y0: -0.5, x1: p.rows - 0.5, y1: p.n - 0.5 }),
+					draw: (d, p) => d.rect(-0.48, -0.48, p.rows - 0.04, p.n - 0.04, '#222', { rx: 0.05 }),
+					summary: p => `${p.rows}×${p.n}`,
+				},
+				header_f: {
+					name: 'Female header (socket)', prefix: 'J', valueLabel: 'Text', pinFill: '#111',
+					params: {
+						n: { label: 'Pins per row', kind: 'int', def: 8, min: 1, max: 40 },
+						rows: { label: 'Rows', kind: 'select', def: 1, options: opts([1, 2]) },
+					},
+					pins: p => Footprints.gridPins(p.n, p.rows),
+					bounds: p => ({ x0: -0.5, y0: -0.5, x1: p.rows - 0.5, y1: p.n - 0.5 }),
+					draw: (d, p) => d.rect(-0.48, -0.48, p.rows - 0.04, p.n - 0.04, '#3a3a3a', { rx: 0.05 }),
+					summary: p => `${p.rows}×${p.n}`,
+				},
+				screw: {
+					name: 'Screw terminal 5.08 mm', prefix: 'J', valueLabel: 'Text',
+					params: { n: { label: 'Poles', kind: 'select', def: 2, options: opts([2, 3, 4]) } },
+					pins: p => Array.from({ length: p.n }, (_, i) => ({ x: 0, y: 2 * i, square: i == 0 })),
+					bounds: p => ({ x0: -1.5, y0: -1, x1: 1.5, y1: 2 * (p.n - 1) + 1 }),
+					draw: (d, p) => {
+						d.rect(-1.45, -0.98, 2.9, 2 * (p.n - 1) + 1.96, '#2a9d8f', { rx: 0.1 });
+						d.rect(-1.45, -0.98, 0.4, 2 * (p.n - 1) + 1.96, '#1f6f66');
+						for (let i = 0; i < p.n; i++) {
+							d.circle(0.45, 2 * i, 0.55, '#d0d4d8');
+							d.line(0.1, 2 * i, 0.8, 2 * i, '#666', 0.1);
+						}
+					},
+					summary: p => `${p.n}-pole`,
+				},
+				jst: {
+					name: 'JST-XH 2.5 mm', prefix: 'J', valueLabel: 'Text',
+					params: { n: { label: 'Poles', kind: 'int', def: 4, min: 2, max: 10 } },
+					pins: p => Array.from({ length: p.n }, (_, i) => ({ x: 0, y: i, square: i == 0 })),
+					bounds: p => ({ x0: -0.75, y0: -0.95, x1: 0.95, y1: p.n - 1 + 0.95 }),
+					draw: (d, p) => {
+						d.rect(-0.72, -0.95, 1.65, p.n - 1 + 1.9, '#f2f2f2', { stroke: '#999' });
+						d.rect(-0.45, -0.7, 1.0, p.n - 1 + 1.4, '#ddd', { stroke: '#bbb' });
+					},
+					summary: p => `${p.n}-pole`,
+				},
+				button: {
+					name: 'Push button 6×6 mm', prefix: 'SW', valueLabel: 'Text', params: {},
+					// the pins furthest apart (3 holes) are connected internally; pressing the button connects A and B
+					pins: () => [{ x: 0, y: 0, name: 'A' }, { x: 3, y: 0, name: 'A' }, { x: 0, y: 2, name: 'B' }, { x: 3, y: 2, name: 'B' }],
+					bridges: () => [[0, 1], [2, 3]],
+					bounds: () => ({ x0: -0.3, y0: -0.35, x1: 3.3, y1: 2.35 }),
+					draw: d => {
+						d.rect(0.2, -0.2, 2.6, 2.4, '#333', { rx: 0.1 });
+						d.circle(1.5, 1, 0.65, '#888');
+					},
+				},
+				xtal: {
+					name: 'Crystal HC-49', prefix: 'Y', valueLabel: 'Frequency', params: {},
+					pins: () => [{ x: 0, y: 0 }, { x: 2, y: 0 }],
+					bounds: () => ({ x0: -1.2, y0: -0.95, x1: 3.2, y1: 0.95 }),
+					draw: d => d.rect(-1.15, -0.9, 4.3, 1.8, '#c0c4c8', { rx: 0.9 }),
+				},
+				pad: {
+					name: 'Solder pad / off-board wire', prefix: 'TP', valueLabel: 'Text', params: {},
+					pins: () => [{ x: 0, y: 0 }],
+					bounds: () => ({ x0: -0.45, y0: -0.45, x1: 0.45, y1: 0.45 }),
+					draw: d => d.circle(0, 0, 0.4, 'none', { stroke: '#e76f51', sw: 0.1 }),
+				},
+				module: {
+					name: 'Module', prefix: 'M', valueLabel: 'Description', pinFill: '#d4af37',
+					params: {
+						rows: { label: 'Rows', kind: 'select', def: 2, options: opts([[2, '2 rows'], [1, '1 row']]) },
+						n: { label: 'Pins per row', kind: 'int', def: 15, min: 1, max: 60 },
+						spacing: { label: 'Width (holes between rows)', kind: 'int', def: 6, min: 1, max: 60 },
+						w: { label: 'Body width (mm, 0 = fit)', kind: 'int', def: 0, min: 0, max: 300 },
+						l: { label: 'Body length (mm, 0 = fit)', kind: 'int', def: 0, min: 0, max: 300 },
+						offW: { label: 'Body offset → (mm)', kind: 'int', def: 0, min: -300, max: 300 },
+						offL: { label: 'Body offset ↓ (mm)', kind: 'int', def: 0, min: -300, max: 300 },
+						names: { label: 'Pin names', kind: 'textarea', def: '' },
+					},
+					// pin 1 top left, down the left row and up the right row (like a DIP IC). A name "-" leaves the position empty.
+					pins: p => {
+						const names = Footprints.splitNames(p.names), all = [], list = [];
+						for (let i = 0; i < p.n; i++)
+							all.push({ x: 0, y: i, side: 0 });
+						if (p.rows == 2)
+							for (let i = 0; i < p.n; i++)
+								all.push({ x: p.spacing, y: p.n - 1 - i, side: 1 });
+						all.forEach((pin, i) => {
+							const name = names[i] || '';
+							if (name === '-')
+								return;
+							list.push({ ...pin, name, square: !list.length });
+						});
+						return list.length ? list : [{ ...all[0], name: '', square: true }];
+					},
+					// the body is at least around the pins; a given size is centred on the pins, then moved by the offsets
+					bounds: p => {
+						const h = 1 / 2.54, across = p.rows == 2 ? p.spacing : 0;
+						const cx = across / 2 + p.offW * h, cy = (p.n - 1) / 2 + p.offL * h;
+						const x0 = p.rows == 2 ? Math.min(-0.6, cx - p.w * h / 2) : -0.6;
+						const x1 = p.rows == 2 ? Math.max(across + 0.6, cx + p.w * h / 2) : p.spacing + 0.6;
+						return { x0, y0: Math.min(-0.6, cy - p.l * h / 2), x1, y1: Math.max(p.n - 0.4, cy + p.l * h / 2) };
+					},
+					draw: (d, p) => {
+						const b = Footprints.get('module').bounds(p);
+						d.rect(b.x0, b.y0, b.x1 - b.x0, b.y1 - b.y0, '#1f4e5f', { rx: 0.25, opacity: 0.92 });
+						for (const pin of Footprints.get('module').pins(p))
+							d.rect(pin.x - 0.45, pin.y - 0.45, 0.9, 0.9, '#173b47', { stroke: 'none' });
+					},
+					summary: p => `${p.rows}×${p.n} pins, ${p.spacing} holes wide` + (p.w || p.l ? `, ${p.w || '–'}×${p.l || '–'} mm` : ''),
+				},
+			};
+
+			static PALETTE = [
+				{
+					group: 'Resistors', items: [
+						{ label: 'Resistor, horizontal', type: 'res', params: { span: 4 } },
+						{ label: 'Resistor, vertical', type: 'res_v' },
+						{ label: 'Trimmer 2.54 mm', type: 'pot', params: { pitch: 1 } },
+						{ label: 'Potentiometer 5.08 mm', type: 'pot', params: { pitch: 2 } },
+					]
+				},
+				{
+					group: 'Capacitors', items: [
+						{ label: 'Ceramic 2.54 mm', type: 'cap_cer', params: { pitch: 1 } },
+						{ label: 'Ceramic 5.08 mm', type: 'cap_cer', params: { pitch: 2 } },
+						{ label: 'Film / MKT', type: 'cap_film', params: { pitch: 2 } },
+						{ label: 'Electrolytic, small', type: 'cap_elec', params: { pitch: 1, diam: 5 } },
+						{ label: 'Electrolytic, large', type: 'cap_elec', params: { pitch: 2, diam: 10 } },
+					]
+				},
+				{
+					group: 'Semiconductors', items: [
+						{ label: 'Diode', type: 'diode', params: { span: 4 } },
+						{ label: 'LED 3 mm', type: 'led', params: { diam: 3 } },
+						{ label: 'LED 5 mm', type: 'led', params: { diam: 5 } },
+						{ label: 'Transistor TO-92', type: 'to92' },
+						{ label: 'TO-220', type: 'to220' },
+					]
+				},
+				{
+					group: 'IC', items: [
+						{ label: 'DIP-8', type: 'dip', params: { pins: 8, width: 3 } },
+						{ label: 'DIP-14', type: 'dip', params: { pins: 14, width: 3 } },
+						{ label: 'DIP-16', type: 'dip', params: { pins: 16, width: 3 } },
+						{ label: 'DIP-28 0.6"', type: 'dip', params: { pins: 28, width: 6 } },
+					]
+				},
+				{
+					group: 'Connectors', items: [
+						{ label: 'Pin header 1×4', type: 'header', params: { n: 4, rows: 1 } },
+						{ label: 'Pin header 2×3', type: 'header', params: { n: 3, rows: 2 } },
+						{ label: 'Female header 1×8', type: 'header_f', params: { n: 8, rows: 1 } },
+						{ label: 'Screw terminal 2-pole', type: 'screw', params: { n: 2 } },
+						{ label: 'Screw terminal 3-pole', type: 'screw', params: { n: 3 } },
+						{ label: 'JST-XH 4-pole', type: 'jst', params: { n: 4 } },
+					]
+				},
+				{
+					group: 'Other', items: [
+						{ label: 'Push button 6×6 mm', type: 'button' },
+						{ label: 'Crystal HC-49', type: 'xtal' },
+						{ label: 'Solder pad / off-board wire', type: 'pad' },
+					]
+				},
+			];
+
+			// Presets in the "Module…" dialog, grouped. Pin names: the left row top to bottom, then the right row
+			// top to bottom (stored the other way round, see the module pins). "-" is a position without a pin.
+			// Sizes and row spacing are typical: the same module is sold in several versions, so check yours.
+			static MODULE_PRESETS = (() => {
+				const list = [{ group: '', label: 'Custom module', value: '', note: '', params: { rows: 2, n: 8, spacing: 6 } }];
+				const add = (group, label, value, params, left, right, note) => list.push({
+					group, label, value, note,
+					params: { rows: right ? 2 : 1, n: left.length, ...params, names: [...left, ...(right ? [...right].reverse() : [])].join(', ') },
+				});
+				const g = (from, to, prefix = '') => Array.from({ length: Math.abs(to - from) + 1 }, (_, i) => prefix + (from + Math.sign(to - from) * i));
+				const gap = n => Array(n).fill('-');
+
+				let grp = 'Microcontrollers';
+				add(grp, 'Arduino Nano (2×15)', 'Arduino Nano', { spacing: 6, w: 18, l: 45 },
+					['D13', '3V3', 'AREF', ...g(0, 7, 'A'), '5V', 'RST', 'GND', 'VIN'],
+					[...g(12, 2, 'D'), 'GND', 'RST', 'RX0', 'TX1'],
+					'Seen from the top, USB at the top. Nano Every, Nano 33 and Nano ESP32 use the same pin positions.');
+				add(grp, 'Arduino Pro Mini (2×12)', 'Arduino Pro Mini', { spacing: 6, w: 18, l: 33 },
+					['TXO', 'RXI', 'RST', 'GND', ...g(2, 9)],
+					['RAW', 'GND', 'RST', 'VCC', ...g(3, 0, 'A'), '13', '12', '11', '10'],
+					'Seen from the top, the 6-pin programming header at the top (not included). A4–A7 inside the board are not included.');
+				add(grp, 'Arduino Pro Micro (2×12)', 'Pro Micro', { spacing: 6, w: 18, l: 33 },
+					['TX0', 'RX1', 'GND', 'GND', ...g(2, 9)],
+					['RAW', 'GND', 'RST', 'VCC', ...g(3, 0, 'A'), '15', '14', '16', '10'],
+					'Seen from the top, USB at the top.');
+				add(grp, 'Raspberry Pi Pico / Pico W / Pico 2 (2×20)', 'Raspberry Pi Pico', { spacing: 7, w: 21, l: 51 },
+					['GP0', 'GP1', 'GND', 'GP2', 'GP3', 'GP4', 'GP5', 'GND', 'GP6', 'GP7', 'GP8', 'GP9', 'GND', 'GP10', 'GP11', 'GP12', 'GP13', 'GND', 'GP14', 'GP15'],
+					['VBUS', 'VSYS', 'GND', '3V3_EN', '3V3', 'ADC_VREF', 'GP28', 'AGND', 'GP27', 'GP26', 'RUN', 'GP22', 'GND', 'GP21', 'GP20', 'GP19', 'GP18', 'GND', 'GP17', 'GP16'],
+					'Seen from the top, USB at the top. Pin 1 (GP0) top left.');
+				add(grp, 'ESP32 DevKit V1, 30 pins (2×15)', 'ESP32 DevKit V1', { spacing: 10, w: 28, l: 52, offL: -4 },
+					['EN', 'VP', 'VN', 'D34', 'D35', 'D32', 'D33', 'D25', 'D26', 'D27', 'D14', 'D12', 'D13', 'GND', 'VIN'],
+					['D23', 'D22', 'TX0', 'RX0', 'D21', 'D19', 'D18', 'D5', 'TX2', 'RX2', 'D4', 'D2', 'D15', 'GND', '3V3'],
+					'Seen from the top, antenna at the top, USB at the bottom. Most are 1" (10 holes) between the rows, some clones 0.9".');
+				add(grp, 'ESP32-DevKitC, 38 pins (2×19)', 'ESP32-DevKitC', { spacing: 10, w: 28, l: 55, offL: -3 },
+					['3V3', 'EN', 'VP', 'VN', 'IO34', 'IO35', 'IO32', 'IO33', 'IO25', 'IO26', 'IO27', 'IO14', 'IO12', 'GND', 'IO13', 'D2', 'D3', 'CMD', '5V'],
+					['GND', 'IO23', 'IO22', 'TX', 'RX', 'IO21', 'GND', 'IO19', 'IO18', 'IO5', 'IO17', 'IO16', 'IO4', 'IO0', 'IO2', 'IO15', 'D1', 'D0', 'CLK'],
+					'Seen from the top, antenna at the top, USB at the bottom. Some 38-pin clones are 0.9" (9 holes) between the rows.');
+				add(grp, 'NodeMCU v2 ESP8266 (2×15)', 'NodeMCU v2', { spacing: 9, w: 26, l: 49, offL: -3 },
+					['A0', 'RSV', 'RSV', 'SD3', 'SD2', 'SD1', 'CMD', 'SD0', 'CLK', 'GND', '3V3', 'EN', 'RST', 'GND', 'VIN'],
+					['D0', 'D1', 'D2', 'D3', 'D4', '3V3', 'GND', 'D5', 'D6', 'D7', 'D8', 'RX', 'TX', 'GND', '3V3'],
+					'The narrow "Amica" version, seen from the top, antenna at the top. The wide "LoLin v3" has 11 holes between the rows.');
+				add(grp, 'Wemos / LOLIN D1 mini (2×8)', 'D1 mini', { spacing: 9, w: 26, l: 35, offL: -2 },
+					['RST', 'A0', 'D0', 'D5', 'D6', 'D7', 'D8', '3V3'],
+					['TX', 'RX', 'D1', 'D2', 'D3', 'D4', 'GND', '5V'],
+					'Seen from the top, antenna at the top, USB at the bottom. ESP32 versions (D1 mini ESP32, S2 mini) have other pins.');
+				add(grp, 'ESP32-C3 SuperMini (2×8)', 'ESP32-C3 SuperMini', { spacing: 6, w: 18, l: 23 },
+					['GPIO5', 'GPIO6', 'GPIO7', 'GPIO8', 'GPIO9', 'GPIO10', 'GPIO20', 'GPIO21'],
+					['5V', 'GND', '3V3', 'GPIO4', 'GPIO3', 'GPIO2', 'GPIO1', 'GPIO0'],
+					'Seen from the top, USB at the top.');
+				add(grp, 'Seeed XIAO (2×7)', 'XIAO', { spacing: 6, w: 18, l: 21 },
+					g(0, 6, 'D'), ['5V', 'GND', '3V3', 'D10', 'D9', 'D8', 'D7'],
+					'Seen from the top, USB at the top. Same positions on XIAO ESP32C3/S3/C6, RP2040, RP2350, SAMD21 and nRF52840.');
+				add(grp, 'STM32 "Blue Pill" (2×20)', 'Blue Pill', { spacing: 6, w: 23, l: 53 },
+					[...g(12, 15, 'B'), ...g(8, 12, 'A'), 'A15', ...g(3, 9, 'B'), '5V', 'G', '3.3'],
+					['G', 'G', '3.3', 'R', 'B11', 'B10', 'B1', 'B0', ...g(7, 0, 'A'), 'C15', 'C14', 'C13', 'VB'],
+					'Seen from the top, USB at the top. The 4-pin programming header at the bottom is not included.');
+
+				grp = 'Motor drivers';
+				const stepstick = { spacing: 5, w: 15, l: 20 }, tmcRight = ['VM', 'GND', 'M2B', 'M2A', 'M1A', 'M1B', 'VIO', 'GND'];
+				add(grp, 'A4988 StepStick (2×8)', 'A4988', stepstick,
+					['EN', 'MS1', 'MS2', 'MS3', 'RST', 'SLP', 'STEP', 'DIR'], ['VMOT', 'GND', '2B', '2A', '1A', '1B', 'VDD', 'GND'],
+					'Pololu layout, seen from the top with the trimmer at the bottom. Connect RST to SLP if not used.');
+				add(grp, 'DRV8825 StepStick (2×8)', 'DRV8825', stepstick,
+					['EN', 'M0', 'M1', 'M2', 'RST', 'SLP', 'STEP', 'DIR'], ['VMOT', 'GND', 'B2', 'B1', 'A1', 'A2', 'FLT', 'GND'],
+					'Pololu layout, seen from the top. Same positions as the A4988, but the logic supply pin is FAULT.');
+				add(grp, 'TMC2208 StepStick (2×8)', 'TMC2208', stepstick,
+					['EN', 'MS1', 'MS2', 'PDN_UART', 'PDN_UART', 'NC', 'STEP', 'DIR'], tmcRight,
+					'Watterott SilentStepStick v2, seen from the top. The two PDN_UART pins depend on a jumper. Other makers place UART differently.');
+				add(grp, 'TMC2209 StepStick (2×8)', 'TMC2209', stepstick,
+					['EN', 'MS1', 'MS2', 'SPREAD', 'PDN_UART', 'PDN_UART', 'STEP', 'DIR'], tmcRight,
+					'Watterott SilentStepStick v2, seen from the top. The two PDN_UART pins depend on a jumper. Other makers place UART differently.');
+				add(grp, 'TB6612FNG dual DC motor (2×8)', 'TB6612FNG', { spacing: 6, w: 20, l: 20 },
+					['VM', 'VCC', 'GND', 'AO1', 'AO2', 'BO2', 'BO1', 'GND'], ['PWMA', 'AIN2', 'AIN1', 'STBY', 'BIN1', 'BIN2', 'PWMB', 'GND'],
+					'SparkFun layout, seen from the top with the chip text readable. Other makers order the pins differently.');
+
+				grp = 'Power';
+				add(grp, 'LM2596 / XL4015 buck converter', 'LM2596', { spacing: 15, w: 44, l: 21 },
+					['IN+', ...gap(5), 'IN-'], ['OUT+', ...gap(5), 'OUT-'],
+					'Four pads in the corners, input left, output right, + at the top. The pad positions are approximate.');
+				add(grp, 'XL6009 boost converter', 'XL6009', { spacing: 17, w: 48, l: 25 },
+					['IN+', ...gap(6), 'IN-'], ['OUT+', ...gap(6), 'OUT-'],
+					'Four pads in the corners, input left, output right, + at the top. The pad positions are approximate.');
+				add(grp, 'MT3608 boost converter', 'MT3608', { spacing: 12, w: 37, l: 17 },
+					['VOUT+', ...gap(2), 'VOUT-'], ['VIN+', ...gap(2), 'VIN-'],
+					'Four pads in the corners: output left, input right, + at the top (the trimmer is at the output end). The pad positions are approximate.');
+				add(grp, 'MP1584EN buck converter', 'MP1584EN', { spacing: 7, w: 22, l: 17 },
+					['IN+', ...gap(3), 'IN-'], ['OUT+', ...gap(3), 'OUT-'],
+					'Four pads in the corners, input left, output right. The positions are approximate: check + and − on your module.');
+				add(grp, 'Mini-360 buck converter', 'Mini-360', { spacing: 5, w: 17, l: 11 },
+					['IN+', '-', 'IN-'], ['OUT+', '-', 'OUT-'],
+					'Tiny module with four pads. The positions are approximate: check + and − on your module.');
+				add(grp, 'TP4056 Li-ion charger (USB-C)', 'TP4056', { spacing: 10, w: 29, l: 17 },
+					['IN+', ...gap(5), 'IN-'], ['OUT+', '-', 'B+', '-', 'B-', '-', 'OUT-'],
+					'Version with battery protection (OUT+/OUT−). USB at the left, + at the top. The pad positions are approximate.');
+
+				grp = 'Sensors';
+				add(grp, 'BME280 / BMP280 (1×4)', 'BME280', { spacing: 4, l: 11 },
+					['VIN', 'GND', 'SCL', 'SDA'], null, 'I²C, with a regulator for 3.3–5 V. The 6-pin version (GY-BME280) has VCC, GND, SCL, SDA, CSB, SDO.');
+				add(grp, 'MPU-6050 (GY-521, 1×8)', 'MPU-6050', { spacing: 6, l: 21 },
+					['VCC', 'GND', 'SCL', 'SDA', 'XDA', 'XCL', 'AD0', 'INT'], null, 'Accelerometer and gyro, I²C.');
+				add(grp, 'DS3231 real-time clock (ZS-042, 1×6)', 'DS3231', { spacing: 15, l: 22 },
+					['32K', 'SQW', 'SCL', 'SDA', 'VCC', 'GND'], null, 'I²C clock module with battery holder. The 4-pin pass-through header is not included.');
+				add(grp, 'HC-SR04 ultrasonic distance (1×4)', 'HC-SR04', { spacing: 8, l: 45 },
+					['VCC', 'Trig', 'Echo', 'GND'], null, 'Older versions need 5 V and give a 5 V Echo: use a voltage divider for 3.3 V boards. Newer versions run on 3.3–5 V. Usually mounted off the board.');
+				add(grp, 'BH1750 light sensor (GY-302, 1×5)', 'BH1750', { spacing: 7, l: 14 },
+					['ADDR', 'SDA', 'SCL', 'GND', 'VCC'], null, 'I²C light sensor, seen from the sensor side. The pin names are printed on the back.');
+				add(grp, 'ADS1115 16-bit ADC (1×10)', 'ADS1115', { spacing: 6, l: 28 },
+					['VDD', 'GND', 'SCL', 'SDA', 'ADDR', 'ALRT', 'A0', 'A1', 'A2', 'A3'], null, '4-channel analog-to-digital converter, I²C.');
+				add(grp, 'INA219 current sensor (1×6)', 'INA219', { spacing: 8, l: 23 },
+					['VCC', 'GND', 'SCL', 'SDA', 'VIN-', 'VIN+'], null, 'I²C current and voltage monitor, the common clone order. Many versions also have a screw terminal for VIN+/VIN−, and some only have SCL, SDA, VCC, GND.');
+
+				grp = 'Display and communication';
+				add(grp, 'OLED 0.96" SSD1306 I²C (1×4)', 'OLED SSD1306', { spacing: 10, l: 27 },
+					['SDA', 'SCL', 'VCC', 'GND'], null, 'Seen from the display side. The common clone order: GND, VCC, SCL, SDA when the pins are at the top. Some versions have VCC and GND swapped, and some (e.g. Soldered) use SCL, SDA, VCC, GND: check yours before soldering.');
+				add(grp, 'LCD 16×2 with I²C backpack (1×4)', 'LCD 1602 I²C', { spacing: 31, l: 36 },
+					['GND', 'VCC', 'SDA', 'SCL'], null, 'PCF8574 backpack. The display is usually mounted off the board.');
+				add(grp, 'nRF24L01 radio (2×4)', 'nRF24L01', { spacing: 1, w: 29, l: 15, offW: 11 },
+					['GND', 'CE', 'SCK', 'MISO'], ['VCC', 'CSN', 'MOSI', 'IRQ'],
+					'Seen from the top, the header at the left. VCC is 3.3 V only.');
+				add(grp, 'MAX485 RS-485 (2×4)', 'MAX485', { spacing: 16, w: 44, l: 14 },
+					['RO', 'RE', 'DE', 'DI'], ['VCC', 'B', 'A', 'GND'],
+					'Logic pins left, bus pins right. The bus screw terminal is not included.');
+				add(grp, 'HC-05 / HC-06 Bluetooth (1×6)', 'HC-05', { spacing: 14, l: 15 },
+					['STATE', 'RXD', 'TXD', 'GND', 'VCC', 'EN'], null, 'Seen from the component side; the pin names are printed on the back. RXD is 3.3 V: use a voltage divider from a 5 V board. HC-06 often has only the 4 middle pins.');
+				add(grp, 'Micro SD card (SPI, 1×6)', 'Micro SD', { spacing: 16, l: 24 },
+					['GND', 'VCC', 'MISO', 'MOSI', 'SCK', 'CS'], null, 'The common 5 V version with a regulator.');
+				add(grp, 'Logic level converter, 4 channels (2×6)', 'Level shifter', { spacing: 5, w: 15, l: 17 },
+					['LV1', 'LV2', 'LV', 'GND', 'LV3', 'LV4'], ['HV1', 'HV2', 'HV', 'GND', 'HV3', 'HV4'],
+					'SparkFun layout (BSS138). Clones often have other row spacing.');
+				return list;
+			})();
+
+			static get(type) {
+				return this.TYPES[type];
+			}
+
+			static gridPins(n, rows) { // 1×n: vertical row; 2×n: pins 1/2 in the first row, 3/4 in the next, etc.
+				const list = [];
+				for (let i = 0; i < n; i++)
+					for (let r = 0; r < rows; r++)
+						list.push({ x: r, y: i, square: list.length == 0 });
+				return list;
+			}
+
+			static splitNames(text) {
+				return String(text ?? '').split(/[,;\n]/).map(s => s.trim());
+			}
+
+			// Parameters, with defaults for those the part does not have
+			static params(part) {
+				const def = this.get(part.type), p = {};
+				for (const [k, s] of Object.entries(def.params ?? {})) {
+					let v = part.params?.[k] ?? s.def;
+					if (s.kind == 'int')
+						v = Math.max(s.min ?? 1, Math.min(s.max ?? 99, Math.round(Number(v)) || s.def));
+					else if (s.kind == 'select' && !s.options.some(o => o.v == v))
+						v = s.def;
+					else if (s.kind == 'select')
+						v = s.options.find(o => o.v == v).v;
+					p[k] = v;
+				}
+				return p;
+			}
+
+			static rot(x, y, r) { // same rotation as SVG rotate(90 * r)
+				switch (((r % 4) + 4) % 4) {
+					case 1: return [-y, x];
+					case 2: return [-x, -y];
+					case 3: return [y, -x];
+					default: return [x, y];
+				}
+			}
+
+			// Absolute pin positions: [ {x, y, name, index} ]
+			static pins(part) {
+				return this.get(part.type).pins(this.params(part)).map((pin, i) => {
+					const [x, y] = this.rot(pin.x, pin.y, part.rot);
+					return { ...pin, x: part.x + x, y: part.y + y, index: i };
+				});
+			}
+
+			static bounds(part) {
+				const b = this.get(part.type).bounds(this.params(part));
+				const [ax, ay] = this.rot(b.x0, b.y0, part.rot), [bx, by] = this.rot(b.x1, b.y1, part.rot);
+				return { x0: part.x + Math.min(ax, bx), y0: part.y + Math.min(ay, by), x1: part.x + Math.max(ax, bx), y1: part.y + Math.max(ay, by) };
+			}
+
+			static bridges(part) {
+				return this.get(part.type).bridges?.(this.params(part)) ?? [];
+			}
+
+			static pinName(part, index) {
+				const pin = this.get(part.type).pins(this.params(part))[index];
+				return pin?.name ? pin.name : String(index + 1);
+			}
+
+			static summary(part) {
+				const def = this.get(part.type);
+				return def.summary ? def.summary(this.params(part)) : '';
+			}
+
+			// Draws the type in local coordinates (before rotation) into group g
+			static draw(g, type, params, value = '') {
+				const def = this.get(type);
+				const style = (o, fill) => ({ fill, stroke: o.stroke ?? '#0009', 'stroke-width': o.stroke == 'none' ? null : o.sw ?? 0.05, opacity: o.opacity });
+				const d = {
+					rect: (x, y, width, height, fill, o = {}) => svgEl(g, 'rect', { x, y, width, height, rx: o.rx, ...style(o, fill) }),
+					circle: (cx, cy, r, fill, o = {}) => svgEl(g, 'circle', { cx, cy, r, ...style(o, fill) }),
+					path: (path, fill, o = {}) => svgEl(g, 'path', { d: path, ...style(o, fill) }),
+					text: (x, y, str, size, fill) => {
+						const t = svgEl(g, 'text', { x, y, fill, 'font-size': size, 'font-family': 'Arial', 'font-weight': 'bold', 'text-anchor': 'middle', 'dominant-baseline': 'central' });
+						t.textContent = str;
+						return t;
+					},
+					line: (x1, y1, x2, y2, stroke = '#8d949b', sw = 0.12) => svgEl(g, 'line', { x1, y1, x2, y2, stroke, 'stroke-width': sw, 'stroke-linecap': 'round' }),
+				};
+				def.draw(d, params, value);
+				const fill = def.pinFill ?? '#b9bec4';
+				def.pins(params).forEach((pin, i) => {
+					const el = pin.square
+						? svgEl(g, 'rect', { x: pin.x - 0.17, y: pin.y - 0.17, width: 0.34, height: 0.34, fill, stroke: '#333', 'stroke-width': 0.04 })
+						: svgEl(g, 'circle', { cx: pin.x, cy: pin.y, r: 0.17, fill, stroke: '#333', 'stroke-width': 0.04 });
+					el.classList.add('pin');
+					el.dataset.pin = i;
+				});
+			}
+
+			// Small SVG icon for the palette
+			static icon(type, params) {
+				const def = this.get(type), p = this.params({ type, params });
+				const b = def.bounds(p), pad = 0.25;
+				const w = b.x1 - b.x0 + 2 * pad, h = b.y1 - b.y0 + 2 * pad, s = Math.max(w, h);
+				const svg = svgEl(null, 'svg', { viewBox: `${b.x0 - pad - (s - w) / 2} ${b.y0 - pad - (s - h) / 2} ${s} ${s}`, class: 'icon' });
+				this.draw(svgEl(svg, 'g'), type, p);
+				return svg;
+			}
+		}
+	</script>
+
+	<!-- #endregion -->
+	<!-- #region Data Store -->
+
+	<script>
+		// The layout is kept in localStorage under 'perfdesigner.layout' (Chrome/Edge share localStorage between all file:// pages,
+		// hence the prefix). It is saved on every change. Undo/redo is kept in memory as complete copies of the layout.
+		// Layout: { format: 'perfdesigner-layout', version: 1, name, board: { cols, rows },
+		//           parts: [ { id, type, ref, value, x, y, rot (0-3, quarter turns clockwise), params: {} } ],
+		//           wires: [ { id, x1, y1, x2, y2, color } ], modified }
+		// Coordinates are holes counted from 0 (top left). A part's (x, y) is the hole of pin 1.
+		class Store {
+
+			static KEY = 'perfdesigner.layout';
+			static FORMAT = 'perfdesigner-layout';
+			static MAX_UNDO = 200;
+			static WIRE_COLORS = [
+				{ v: '#d62828', label: 'Red' }, { v: '#222222', label: 'Black' }, { v: '#1d4ed8', label: 'Blue' },
+				{ v: '#f2c200', label: 'Yellow' }, { v: '#2a9d48', label: 'Green' }, { v: '#f5f5f5', label: 'White' },
+				{ v: '#f77f00', label: 'Orange' }, { v: '#8e44ad', label: 'Purple' }, { v: '#8a8f94', label: 'Grey' },
+				{ v: '#c9ced3', label: 'Bare wire' },
+			];
+
+			static events = new EventTarget();
+			static doc = null;
+			static #undo = [];
+			static #redo = [];
+
+			static {
+				window.addEventListener('storage', e => { // changes from another tab
+					if (e.key === this.KEY || e.key === null) {
+						this.doc = this.#stored();
+						this.#undo = [];
+						this.#redo = [];
+						this.#emit({ external: true });
+					}
+				});
+			}
+
+			static newId(prefix = 'id') {
+				return `${prefix}-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
+			}
+
+			static newDoc(cols = 30, rows = 20, name = 'New layout') {
+				return { format: this.FORMAT, version: 1, name, board: { cols, rows }, parts: [], wires: [] };
+			}
+
+			static load() {
+				this.doc = this.#stored();
+				this.#emit({ load: true });
+			}
+
+			static #stored() {
+				try {
+					const text = localStorage.getItem(this.KEY);
+					if (text)
+						return this.sanitize(JSON.parse(text)).doc;
+				} catch { }
+				return this.newDoc();
+			}
+
+			static save() {
+				this.doc.modified = new Date().toISOString();
+				localStorage.setItem(this.KEY, JSON.stringify(this.doc));
+			}
+
+			static snapshot() {
+				return JSON.stringify(this.doc);
+			}
+
+			static get canUndo() { return this.#undo.length > 0; }
+			static get canRedo() { return this.#redo.length > 0; }
+
+			// Finishes a change that started with before = snapshot(): saves and pushes the previous state onto the undo stack
+			static commit(before, detail = {}) {
+				if (before !== this.snapshot()) {
+					this.#undo.push(before);
+					if (this.#undo.length > this.MAX_UNDO)
+						this.#undo.shift();
+					this.#redo = [];
+					this.save();
+				}
+				this.#emit(detail);
+			}
+
+			// Runs fn(doc) as one change. If fn returns false, the change is rolled back.
+			static change(fn, detail = {}) {
+				const before = this.snapshot();
+				if (fn(this.doc) === false) {
+					this.doc = JSON.parse(before);
+					this.#emit({ reverted: true });
+					return false;
+				}
+				this.commit(before, detail);
+				return true;
+			}
+
+			static restore(snapshot) { // rolls back an unsaved change (e.g. an invalid move)
+				this.doc = JSON.parse(snapshot);
+				this.#emit({ reverted: true });
+			}
+
+			static replace(doc) { // new or loaded layout; can be undone
+				const before = this.snapshot();
+				this.doc = doc;
+				this.commit(before, { replaced: true });
+			}
+
+			static undo() {
+				if (!this.#undo.length)
+					return false;
+				this.#redo.push(this.snapshot());
+				this.doc = JSON.parse(this.#undo.pop());
+				this.save();
+				this.#emit({ undo: true });
+				return true;
+			}
+
+			static redo() {
+				if (!this.#redo.length)
+					return false;
+				this.#undo.push(this.snapshot());
+				this.doc = JSON.parse(this.#redo.pop());
+				this.save();
+				this.#emit({ redo: true });
+				return true;
+			}
+
+			static #emit(detail) {
+				this.events.dispatchEvent(new CustomEvent('change', { detail }));
+			}
+
+			static fileName() {
+				return `${(this.doc.name || 'layout').replace(/[\\/:*?"<>|]+/g, '_').trim() || 'layout'}.perf.json`;
+			}
+
+			static exportText() {
+				return JSON.stringify({ ...this.doc, exported: new Date().toISOString() }, null, '\t');
+			}
+
+			// Checks and normalises a loaded layout. Unknown component types are skipped (counted in skipped).
+			static sanitize(o) {
+				if (!o || typeof o !== 'object' || o.format !== this.FORMAT)
+					throw new Error('The file is not a Perf designer layout.');
+				const int = (v, def) => Number.isFinite(Number(v)) ? Math.round(Number(v)) : def;
+				const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+				const doc = this.newDoc(clamp(int(o.board?.cols, 30), 2, 200), clamp(int(o.board?.rows, 20), 2, 200), String(o.name ?? 'Layout'));
+				const ids = new Set();
+				const uid = (id, prefix) => {
+					const v = typeof id === 'string' && id && !ids.has(id) ? id : this.newId(prefix);
+					ids.add(v);
+					return v;
+				};
+				let skipped = 0;
+				for (const p of Array.isArray(o.parts) ? o.parts : []) {
+					if (!Footprints.get(p?.type)) {
+						skipped++;
+						continue;
+					}
+					const part = {
+						id: uid(p.id, 'p'), type: p.type, ref: String(p.ref ?? ''), value: String(p.value ?? ''),
+						x: int(p.x, 0), y: int(p.y, 0), rot: ((int(p.rot, 0) % 4) + 4) % 4,
+						params: p.params && typeof p.params === 'object' ? p.params : {},
+					};
+					part.params = Footprints.params(part);
+					doc.parts.push(part);
+				}
+				for (const w of Array.isArray(o.wires) ? o.wires : []) {
+					const wire = {
+						id: uid(w?.id, 'w'), x1: int(w?.x1, 0), y1: int(w?.y1, 0), x2: int(w?.x2, 0), y2: int(w?.y2, 0),
+						color: /^#[0-9a-f]{3,8}$/i.test(w?.color) ? w.color : this.WIRE_COLORS[0].v,
+					};
+					if (wire.x1 == wire.x2 && wire.y1 == wire.y2) {
+						skipped++;
+						continue;
+					}
+					doc.wires.push(wire);
+				}
+				if (o.modified)
+					doc.modified = String(o.modified);
+				return { doc, skipped };
+			}
+		}
+	</script>
+
+	<!-- #endregion -->
+	<!-- #region Layout calculations -->
+
+	<script>
+		// Calculations on a layout: connections (nets), crossings, validation and moves where wires follow the pins.
+		// A hole is a node: everything whose end or pin sits in the same hole is connected.
+		class Layout {
+
+			static key(x, y) {
+				return `${x},${y}`;
+			}
+
+			static colName(i) { // 0 -> A, 25 -> Z, 26 -> AA
+				let s = '';
+				for (i++; i > 0; i = Math.floor((i - 1) / 26))
+					s = String.fromCharCode(65 + (i - 1) % 26) + s;
+				return s;
+			}
+
+			static holeName(x, y) {
+				return `${this.colName(x)}${y + 1}`;
+			}
+
+			static inBoard(doc, x, y) {
+				return x >= 0 && y >= 0 && x < doc.board.cols && y < doc.board.rows;
+			}
+
+			static part(doc, id) {
+				return doc.parts.find(p => p.id === id);
+			}
+
+			static wire(doc, id) {
+				return doc.wires.find(w => w.id === id);
+			}
+
+			static nextRef(doc, prefix) {
+				let max = 0;
+				for (const p of doc.parts) {
+					const m = p.ref.match(/^([A-Z]+)(\d+)$/);
+					if (m && m[1] === prefix)
+						max = Math.max(max, Number(m[2]));
+				}
+				return prefix + (max + 1);
+			}
+
+			static wireLength(w) { // mm
+				return Math.hypot(w.x2 - w.x1, w.y2 - w.y1) * 2.54;
+			}
+
+			// Wire ends that sit in one of the part's pins: [ { wire, end: 1|2, pin } ]
+			static attachedEnds(doc, part) {
+				const pins = new Map(Footprints.pins(part).map(p => [this.key(p.x, p.y), p.index]));
+				const list = [];
+				for (const wire of doc.wires)
+					for (const end of [1, 2]) {
+						const pin = pins.get(this.key(wire['x' + end], wire['y' + end]));
+						if (pin !== undefined)
+							list.push({ wire, end, pin });
+					}
+				return list;
+			}
+
+			// Changes parts (move, rotate, parameters). Wire ends in the pins follow, pin by pin.
+			// All attachments are found before anything moves, so two parts moved together cannot "steal" each other's wires.
+			static updateParts(doc, list) { // list: [ { part, changes } ]
+				const attached = list.map(({ part }) => this.attachedEnds(doc, part));
+				list.forEach(({ part, changes }, i) => {
+					Object.assign(part, changes);
+					if (changes.params)
+						part.params = Footprints.params(part);
+					const pins = Footprints.pins(part);
+					for (const { wire, end, pin } of attached[i])
+						if (pins[pin]) {
+							wire['x' + end] = pins[pin].x;
+							wire['y' + end] = pins[pin].y;
+						}
+				});
+			}
+
+			// Rotates each part a quarter turn around its own centre
+			static rotateParts(doc, parts, dir = 1) {
+				this.updateParts(doc, parts.map(part => {
+					const rot = (part.rot + dir + 4) % 4, b = Footprints.bounds(part), nb = Footprints.bounds({ ...part, rot });
+					return {
+						part, changes: {
+							rot,
+							x: part.x + Math.round((b.x0 + b.x1 - nb.x0 - nb.x1) / 2),
+							y: part.y + Math.round((b.y0 + b.y1 - nb.y0 - nb.y1) / 2),
+						}
+					};
+				}));
+			}
+
+			// Moving a selection: selected parts and wires move, and wire ends in the moved parts' pins follow
+			static movePlan(doc, ids) {
+				const parts = doc.parts.filter(p => ids.has(p.id)).map(part => ({ part, x: part.x, y: part.y }));
+				const ends = new Map();
+				const addEnd = (wire, end) => ends.set(`${wire.id}:${end}`, { wire, end, x: wire['x' + end], y: wire['y' + end] });
+				for (const { part } of parts)
+					for (const { wire, end } of this.attachedEnds(doc, part))
+						addEnd(wire, end);
+				for (const w of doc.wires)
+					if (ids.has(w.id)) {
+						addEnd(w, 1);
+						addEnd(w, 2);
+					}
+				return {
+					parts, ends: [...ends.values()],
+					apply(dx, dy) {
+						for (const p of this.parts) {
+							p.part.x = p.x + dx;
+							p.part.y = p.y + dy;
+						}
+						for (const e of this.ends) {
+							e.wire['x' + e.end] = e.x + dx;
+							e.wire['y' + e.end] = e.y + dy;
+						}
+					}
+				};
+			}
+
+			// Who is connected to whom: every pin and wire end gets the key of its net's first member.
+			// Two docs with the same parts and wires are connected the same way when connections() gives equal maps.
+			static connections(doc) {
+				const parent = new Map(), at = new Map(), find = k => {
+					while (parent.get(k) !== k) {
+						parent.set(k, parent.get(parent.get(k)));
+						k = parent.get(k);
+					}
+					return k;
+				};
+				const hole = (x, y) => { const k = this.key(x, y); if (!parent.has(k)) parent.set(k, k); return k; };
+				const union = (a, b) => { const ra = find(a), rb = find(b); if (ra !== rb) parent.set(ra, rb); };
+				for (const part of doc.parts) {
+					const pins = Footprints.pins(part);
+					for (const pin of pins)
+						at.set(`${part.id}.${pin.index}`, hole(pin.x, pin.y));
+					for (const [i, j] of Footprints.bridges(part))
+						union(hole(pins[i].x, pins[i].y), hole(pins[j].x, pins[j].y));
+				}
+				for (const w of doc.wires) {
+					at.set(`${w.id}:1`, hole(w.x1, w.y1));
+					at.set(`${w.id}:2`, hole(w.x2, w.y2));
+					union(at.get(`${w.id}:1`), at.get(`${w.id}:2`));
+				}
+				const first = new Map(), out = new Map();
+				for (const [item, k] of at) {
+					const r = find(k);
+					if (!first.has(r))
+						first.set(r, item);
+					out.set(item, first.get(r));
+				}
+				return out;
+			}
+
+			// Error message if doc is connected differently than when before = connections(...) was taken, otherwise null
+			static connectionChange(doc, before) {
+				const now = this.connections(doc);
+				const where = item => {
+					const [id, rest] = item.split(/[.:]/), part = this.part(doc, id);
+					if (part) {
+						const pin = Footprints.pins(part)[Number(rest)];
+						return this.holeName(pin.x, pin.y);
+					}
+					const w = this.wire(doc, id);
+					return this.holeName(w['x' + rest], w['y' + rest]);
+				};
+				for (const [item, k] of now)
+					if (before.get(item) !== k)
+						return `Moving would change the connections at ${where(item)}. Move single wire ends to change connections.`;
+				return null;
+			}
+
+			// Error message if the layout is invalid, otherwise null. ids limits the check to the parts/wires that changed.
+			static validate(doc, ids = null) {
+				const used = new Map();
+				for (const part of doc.parts)
+					for (const pin of Footprints.pins(part)) {
+						const k = this.key(pin.x, pin.y), other = used.get(k);
+						const checked = !ids || ids.has(part.id) || (other && ids.has(other.id));
+						if (checked && !this.inBoard(doc, pin.x, pin.y))
+							return `${part.ref || 'The part'} goes outside the board.`;
+						if (checked && other && other !== part)
+							return `${other.ref} and ${part.ref} cannot have pins in the same hole (${this.holeName(pin.x, pin.y)}).`;
+						used.set(k, part);
+					}
+				for (const w of doc.wires) {
+					if (ids && !ids.has(w.id))
+						continue;
+					if (!this.inBoard(doc, w.x1, w.y1) || !this.inBoard(doc, w.x2, w.y2))
+						return 'A wire goes outside the board.';
+					if (w.x1 == w.x2 && w.y1 == w.y2)
+						return 'A wire must connect two different holes.';
+				}
+				return null;
+			}
+
+			// Holes the wire passes over (not its end points)
+			static latticePoints(w) {
+				const dx = w.x2 - w.x1, dy = w.y2 - w.y1, list = [];
+				let a = Math.abs(dx), b = Math.abs(dy);
+				while (b) [a, b] = [b, a % b];
+				for (let i = 1; i < a; i++)
+					list.push([w.x1 + dx / a * i, w.y1 + dy / a * i]);
+				return list;
+			}
+
+			// Wires that cross each other, or overlap along a stretch
+			static crossings(wires) {
+				const out = [];
+				const orient = (ax, ay, bx, by, cx, cy) => Math.sign((bx - ax) * (cy - ay) - (by - ay) * (cx - ax));
+				for (let i = 0; i < wires.length; i++)
+					for (let j = i + 1; j < wires.length; j++) {
+						const a = wires[i], b = wires[j];
+						const o1 = orient(a.x1, a.y1, a.x2, a.y2, b.x1, b.y1), o2 = orient(a.x1, a.y1, a.x2, a.y2, b.x2, b.y2);
+						const o3 = orient(b.x1, b.y1, b.x2, b.y2, a.x1, a.y1), o4 = orient(b.x1, b.y1, b.x2, b.y2, a.x2, a.y2);
+						if (o1 == 0 && o2 == 0) { // on the same line: do they overlap?
+							const useX = a.x1 != a.x2;
+							const pa = useX ? [a.x1, a.x2] : [a.y1, a.y2], pb = useX ? [b.x1, b.x2] : [b.y1, b.y2];
+							const lo = Math.max(Math.min(...pa), Math.min(...pb)), hi = Math.min(Math.max(...pa), Math.max(...pb));
+							if (hi > lo) {
+								const m = (lo + hi) / 2;
+								const t = useX ? (m - a.x1) / (a.x2 - a.x1) : (m - a.y1) / (a.y2 - a.y1);
+								out.push({ x: a.x1 + t * (a.x2 - a.x1), y: a.y1 + t * (a.y2 - a.y1), a: a.id, b: b.id, overlap: true });
+							}
+						} else if (o1 * o2 < 0 && o3 * o4 < 0) {
+							const rx = a.x2 - a.x1, ry = a.y2 - a.y1, sx = b.x2 - b.x1, sy = b.y2 - b.y1;
+							const t = ((b.x1 - a.x1) * sy - (b.y1 - a.y1) * sx) / (rx * sy - ry * sx);
+							out.push({ x: a.x1 + t * rx, y: a.y1 + t * ry, a: a.id, b: b.id });
+						}
+					}
+				return out;
+			}
+
+			// Wires that run under a part's body: [{ wire, part, x1, y1, x2, y2 }] with the stretch that is hidden.
+			// A wire ending in one of the part's pins may cross the body on its way out, as long as it leaves
+			// by a short route (about the distance to the nearest edge); anything more is under the part.
+			static underParts(doc) {
+				const out = [];
+				for (const part of doc.parts) {
+					const b = Footprints.bounds(part), pins = Footprints.pins(part);
+					const pinAt = (x, y) => pins.find(p => p.x == x && p.y == y);
+					const edge = p => Math.min(p.x - b.x0, b.x1 - p.x, p.y - b.y0, b.y1 - p.y);
+					for (const w of doc.wires) {
+						const dx = w.x2 - w.x1, dy = w.y2 - w.y1, len = Math.hypot(dx, dy);
+						// Liang–Barsky: the part of the wire inside the body, as t0..t1
+						let t0 = 0, t1 = 1, inside = true;
+						for (const [q, r] of [[-dx, w.x1 - b.x0], [dx, b.x1 - w.x1], [-dy, w.y1 - b.y0], [dy, b.y1 - w.y1]]) {
+							if (q == 0) {
+								if (r <= 0.01)
+									inside = false;
+							} else {
+								const t = r / q;
+								if (q < 0) t0 = Math.max(t0, t);
+								else t1 = Math.min(t1, t);
+							}
+						}
+						if (!inside || t1 <= t0)
+							continue;
+						// the way out from the wire's own pins does not count
+						const p1 = pinAt(w.x1, w.y1), p2 = pinAt(w.x2, w.y2);
+						// allowed way out: short (1.6 × the distance to the nearest edge), or out through that nearest edge
+						// at a slant (up to 3 ×), like a diagonal wire leaving an IC pin
+						const pt = t => ({ x: w.x1 + dx * t, y: w.y1 + dy * t });
+						const nearestEdge = (p, q) => {
+							const d = edge(p);
+							return [[p.x - b.x0, q.x - b.x0], [b.x1 - p.x, b.x1 - q.x], [p.y - b.y0, q.y - b.y0], [b.y1 - p.y, b.y1 - q.y]]
+								.some(([dp, dq]) => Math.abs(dp - d) < 0.01 && Math.abs(dq) < 0.02);
+						};
+						const outOk = (p, t) => {
+							const run = t * len, d = edge(p);
+							return run <= Math.max(0.55, 1.6 * d) || (run <= Math.max(0.55, 3 * d) && nearestEdge(p, pt(p === p1 ? t1 : t0)));
+						};
+						if (p1 && t0 == 0 && t1 < 1 && outOk(p1, t1))
+							continue;
+						if (p2 && t1 == 1 && t0 > 0 && outOk(p2, 1 - t0))
+							continue;
+						if (p1 && t0 == 0 && t1 < 1 && p2 == null)
+							t0 = Math.min(t1, Math.max(0.55, 1.6 * edge(p1)) / len);
+						if ((t1 - t0) * len < 0.05)
+							continue;
+						out.push({ wire: w.id, part: part.id, x1: w.x1 + dx * t0, y1: w.y1 + dy * t0, x2: w.x1 + dx * t1, y2: w.y1 + dy * t1 });
+					}
+				}
+				return out;
+			}
+
+			// Nets, loose ends, crossings and wires passing over occupied holes
+			static analyze(doc) {
+				const parent = new Map();
+				const add = k => { if (!parent.has(k)) parent.set(k, k); };
+				const find = k => {
+					while (parent.get(k) !== k) {
+						parent.set(k, parent.get(parent.get(k)));
+						k = parent.get(k);
+					}
+					return k;
+				};
+				const union = (a, b) => {
+					add(a);
+					add(b);
+					const ra = find(a), rb = find(b);
+					if (ra !== rb)
+						parent.set(ra, rb);
+				};
+				const pinAt = new Map(), ends = new Map();
+				for (const part of doc.parts) {
+					const pins = Footprints.pins(part);
+					for (const pin of pins) {
+						const k = this.key(pin.x, pin.y);
+						add(k);
+						if (!pinAt.has(k))
+							pinAt.set(k, []);
+						pinAt.get(k).push({ part, index: pin.index });
+					}
+					for (const [i, j] of Footprints.bridges(part))
+						union(this.key(pins[i].x, pins[i].y), this.key(pins[j].x, pins[j].y));
+				}
+				for (const w of doc.wires) {
+					const a = this.key(w.x1, w.y1), b = this.key(w.x2, w.y2);
+					union(a, b);
+					ends.set(a, (ends.get(a) ?? 0) + 1);
+					ends.set(b, (ends.get(b) ?? 0) + 1);
+				}
+				const nets = new Map();
+				for (const k of parent.keys()) {
+					const r = find(k);
+					if (!nets.has(r))
+						nets.set(r, { holes: [], pins: [], wires: [] });
+					nets.get(r).holes.push(k);
+					nets.get(r).pins.push(...(pinAt.get(k) ?? []));
+				}
+				for (const w of doc.wires)
+					nets.get(find(this.key(w.x1, w.y1))).wires.push(w.id);
+				const occupied = new Set([...pinAt.keys(), ...ends.keys()]);
+				const overPins = [];
+				for (const w of doc.wires)
+					for (const [x, y] of this.latticePoints(w))
+						if (occupied.has(this.key(x, y)))
+							overPins.push({ x, y, wire: w.id });
+				return {
+					netOf: (x, y) => { const k = this.key(x, y); return parent.has(k) ? nets.get(find(k)) : null; },
+					pinsAt: (x, y) => pinAt.get(this.key(x, y)) ?? [],
+					endsAt: (x, y) => ends.get(this.key(x, y)) ?? 0,
+					netCount: [...nets.values()].filter(n => n.pins.length > 1).length,
+					dangling: [...ends].filter(([k, n]) => n == 1 && !pinAt.has(k)).map(([k]) => k.split(',').map(Number)),
+					crossings: this.crossings(doc.wires),
+					overPins,
+					underParts: this.underParts(doc),
+					wireLength: doc.wires.reduce((s, w) => s + this.wireLength(w), 0),
+				};
+			}
+		}
+	</script>
+
+	<!-- #endregion -->
+	<!-- #region Editor state -->
+
+	<script>
+		// What is not saved: tool, selection, part being placed, view options. Events on Editor.events:
+		//   'state' (tool, placing, view), 'selection', 'hover' {text}, 'message' {text, isError}, 'analysis'
+		class Editor {
+
+			static events = new EventTarget();
+			static tool = 'select'; // 'select' | 'wire'
+			static placing = null;  // { type, params, value, rot } while a part is being placed
+			static selection = new Set();
+			static wireColor = Store.WIRE_COLORS[0].v;
+			static showLabels = true;
+			static showWarnings = true;
+			static analysis = null; // latest Layout.analyze, set by the board
+
+			static emit(type, detail = {}) {
+				this.events.dispatchEvent(new CustomEvent(type, { detail }));
+			}
+
+			static setTool(tool) {
+				this.tool = tool;
+				this.placing = null;
+				this.emit('state');
+			}
+
+			static place(entry) {
+				this.tool = 'select';
+				this.placing = { type: entry.type, params: { ...(entry.params ?? {}) }, value: entry.value ?? '', rot: entry.rot ?? 0 };
+				this.emit('state');
+			}
+
+			static set(name, value) { // showLabels, showWarnings, wireColor
+				this[name] = value;
+				this.emit('state');
+			}
+
+			static select(ids, add = false) {
+				if (!add)
+					this.selection.clear();
+				for (const id of ids)
+					this.selection.add(id);
+				this.emit('selection');
+			}
+
+			static toggle(id) {
+				if (!this.selection.delete(id))
+					this.selection.add(id);
+				this.emit('selection');
+			}
+
+			static clearSelection() {
+				if (!this.selection.size)
+					return;
+				this.selection.clear();
+				this.emit('selection');
+			}
+
+			static pruneSelection() { // after undo etc. selected items may have disappeared
+				const doc = Store.doc, before = this.selection.size;
+				for (const id of [...this.selection])
+					if (!Layout.part(doc, id) && !Layout.wire(doc, id))
+						this.selection.delete(id);
+				if (this.selection.size != before)
+					this.emit('selection');
+			}
+
+			static selectedParts() {
+				return Store.doc.parts.filter(p => this.selection.has(p.id));
+			}
+
+			static selectedWires() {
+				return Store.doc.wires.filter(w => this.selection.has(w.id));
+			}
+
+			static message(text, isError = false) {
+				this.emit('message', { text, isError });
+			}
+		}
+	</script>
+
+	<!-- #endregion -->
+	<!-- #region Board -->
+
+	<style>
+		perf-board {
+			position: relative;
+			display: block;
+			overflow: hidden;
+			background-color: var(--canvas-color);
+		}
+
+		perf-board>svg {
+			position: absolute;
+			inset: 0;
+			width: 100%;
+			height: 100%;
+			display: block;
+			touch-action: none;
+		}
+
+		perf-board.wire>svg,
+		perf-board.placing>svg {
+			cursor: crosshair;
+		}
+
+		perf-board.panning>svg {
+			cursor: grabbing !important;
+		}
+
+		perf-board .boardBg {
+			fill: #dcc28f;
+			stroke: #a8894f;
+			stroke-width: 0.08;
+		}
+
+		perf-board .hit {
+			fill: transparent;
+		}
+
+		perf-board:not(.wire):not(.placing) .part {
+			cursor: move;
+		}
+
+		perf-board.wire .parts,
+		perf-board.placing .parts,
+		perf-board.wire .wires,
+		perf-board.placing .wires,
+		perf-board.placing .ends {
+			pointer-events: none;
+		}
+
+		perf-board .selbox {
+			fill: none;
+			stroke: #4dabf7;
+			stroke-width: 0.1;
+			stroke-dasharray: 0.3 0.2;
+		}
+
+		perf-board .badbox {
+			fill: #ff000040;
+			stroke: #ff0000;
+			stroke-width: 0.1;
+		}
+
+		perf-board .wire line {
+			stroke-linecap: round;
+		}
+
+		perf-board .wout {
+			stroke: #0008;
+			stroke-width: 0.36;
+		}
+
+		perf-board .wcol {
+			stroke-width: 0.26;
+		}
+
+		perf-board .whit {
+			stroke: transparent;
+			stroke-width: 0.6;
+		}
+
+		perf-board:not(.wire) .whit {
+			cursor: pointer;
+		}
+
+		perf-board .wsel {
+			stroke: #4dabf7;
+			stroke-width: 0.66;
+			opacity: 0.85;
+		}
+
+		perf-board .wire.bad .wcol {
+			stroke-dasharray: 0.3 0.15;
+		}
+
+		perf-board .solder {
+			fill: #d9dde1;
+			stroke: #6c757d;
+			stroke-width: 0.04;
+		}
+
+		perf-board .endhit {
+			fill: transparent;
+		}
+
+		perf-board:not(.wire) .endhit {
+			cursor: grab;
+		}
+
+		perf-board .endsel {
+			fill: #fff;
+			stroke: #1e6fd9;
+			stroke-width: 0.07;
+		}
+
+		perf-board .markers {
+			pointer-events: none;
+		}
+
+		perf-board .mk-cross {
+			fill: #ff006e33;
+			stroke: #ff006e;
+			stroke-width: 0.09;
+		}
+
+		perf-board .mk-over {
+			fill: none;
+			stroke: #f77f00;
+			stroke-width: 0.09;
+			stroke-dasharray: 0.15 0.1;
+		}
+
+		perf-board .mk-under {
+			stroke: #ff006e;
+			stroke-width: 0.32;
+			stroke-opacity: 0.55;
+			stroke-linecap: round;
+		}
+
+		perf-board .mk-loose {
+			fill: none;
+			stroke: #ff006e;
+			stroke-width: 0.08;
+			stroke-dasharray: 0.12 0.08;
+		}
+
+		perf-board .hlw {
+			stroke: #ffd60a;
+			stroke-width: 0.72;
+			stroke-linecap: round;
+		}
+
+		perf-board .hlh {
+			fill: none;
+			stroke: #ffd60a;
+			stroke-width: 0.12;
+		}
+
+		perf-board .overlay {
+			pointer-events: none;
+		}
+
+		perf-board .ghost {
+			opacity: 0.65;
+		}
+
+		perf-board .draft {
+			stroke-width: 0.26;
+			stroke-linecap: round;
+			stroke-dasharray: 0.4 0.2;
+		}
+
+		perf-board .band {
+			fill: #4dabf722;
+			stroke: #4dabf7;
+			stroke-width: 0.06;
+		}
+
+		perf-board .cursor {
+			fill: none;
+			stroke: #1e6fd9;
+			stroke-width: 0.08;
+		}
+
+		perf-board .labels {
+			pointer-events: none;
+		}
+
+		perf-board .ruler {
+			font-size: 0.42px;
+			fill: #e3e6e8;
+			text-anchor: middle;
+			dominant-baseline: central;
+		}
+
+		perf-board .lbl {
+			font-size: 0.45px;
+			fill: #111;
+			stroke: #fffc;
+			stroke-width: 0.1;
+			paint-order: stroke;
+			text-anchor: middle;
+			dominant-baseline: central;
+		}
+
+		perf-board .lbl.mod {
+			fill: #fff;
+			stroke: none;
+			font-weight: bold;
+		}
+
+		perf-board .lbl.ref {
+			font-weight: normal;
+			opacity: 0.8;
+		}
+
+		perf-board .pinlbl {
+			font-size: 0.4px;
+			fill: #d8eef2;
+			dominant-baseline: central;
+		}
+
+		@media print {
+			perf-board {
+				background: none;
+				overflow: visible;
+			}
+
+			perf-board>svg {
+				position: static;
+			}
+
+			perf-board .ruler {
+				fill: #333;
+			}
+
+			perf-board .overlay,
+			perf-board .highlight,
+			perf-board .selbox,
+			perf-board .wsel,
+			perf-board .endsel {
+				display: none;
+			}
+		}
+	</style>
+
+	<script>
+		// The SVG board. One hole = one unit in SVG coordinates. The board is only shown from the component side (on purpose: the
+		// design should be understandable by looking at the front). Labels sit in their own layer on top and do not rotate with parts.
+		class PerfBoard extends ControlBase {
+
+			#svg;
+			#world;
+			#layer = {};
+			#view = { x: -2, y: -2, s: 20 }; // top left corner in SVG coordinates, and pixels per hole
+			#size = { w: 1, h: 1 };
+			#boardKey = '';
+			#analysis = null;
+			#hover = null;      // { x, y } the hole under the mouse
+			#gesture = null;    // drag in progress
+			#wireStart = null;  // { x, y } when a wire is drawn click by click
+			#invalid = new Set();
+			#space = false;
+			#fitted = false;
+
+			init() {
+				this.#svg = svgEl(this, 'svg');
+				const defs = svgEl(this.#svg, 'defs');
+				const pat = svgEl(defs, 'pattern', { id: 'padPattern', patternUnits: 'userSpaceOnUse', x: -0.5, y: -0.5, width: 1, height: 1 });
+				svgEl(pat, 'circle', { cx: 0.5, cy: 0.5, r: 0.36, fill: '#c98a4b' });
+				svgEl(pat, 'circle', { cx: 0.5, cy: 0.5, r: 0.13, fill: '#3b2f22' });
+				this.#world = svgEl(this.#svg, 'g', { class: 'world' });
+				for (const name of ['board', 'hlUnder', 'parts', 'wires', 'ends', 'markers', 'highlight', 'overlay'])
+					this.#layer[name] = svgEl(this.#world, 'g', { class: name });
+				this.#layer.highlight.classList.add('highlight');
+				this.#layer.hlUnder.classList.add('highlight');
+				const labels = svgEl(this.#svg, 'g', { class: 'labels' });
+				this.#layer.rulers = svgEl(labels, 'g');
+				this.#layer.labels = svgEl(labels, 'g');
+
+				new ResizeObserver(() => this.#resize()).observe(this);
+				this.onDataChanged(detail => {
+					Editor.pruneSelection();
+					this.#refresh();
+					if (detail.replaced || detail.load || detail.external)
+						this.fit();
+				});
+				this.onEditor('selection', () => this.render());
+				this.onEditor('state', () => {
+					if (Editor.tool !== 'wire')
+						this.#wireStart = null;
+					this.classList.toggle('wire', Editor.tool === 'wire');
+					this.classList.toggle('placing', !!Editor.placing);
+					this.#refresh();
+				});
+				this.#initPointer();
+				window.addEventListener('beforeprint', () => this.#print(true));
+				window.addEventListener('afterprint', () => this.#print(false));
+				if (Store.doc)
+					this.#refresh();
+			}
+
+			// #region view
+
+			#resize() {
+				this.#size = { w: Math.max(1, this.clientWidth), h: Math.max(1, this.clientHeight) };
+				if (!this.#fitted && Store.doc && this.clientWidth > 0) {
+					this.#fitted = true;
+					this.fit();
+				}
+				this.#applyView();
+			}
+
+			#applyView() {
+				const { x, y, s } = this.#view;
+				this.#svg.setAttribute('viewBox', `${x} ${y} ${this.#size.w / s} ${this.#size.h / s}`);
+			}
+
+			#extent() { // the board with rulers, in SVG coordinates
+				const { cols, rows } = Store.doc.board;
+				return { x0: -1.8, y0: -1.8, x1: cols + 0.2, y1: rows + 0.2 };
+			}
+
+			fit() {
+				if (!Store.doc)
+					return;
+				const e = this.#extent(), { w, h } = this.#size;
+				const s = Math.max(2, Math.min(w / (e.x1 - e.x0), h / (e.y1 - e.y0)));
+				this.#view = { s, x: (e.x0 + e.x1) / 2 - w / s / 2, y: (e.y0 + e.y1) / 2 - h / s / 2 };
+				this.#applyView();
+			}
+
+			zoom(factor, px = this.#size.w / 2, py = this.#size.h / 2) {
+				const v = this.#view, s = Math.max(3, Math.min(150, v.s * factor));
+				const wx = v.x + px / v.s, wy = v.y + py / v.s;
+				this.#view = { s, x: wx - px / s, y: wy - py / s };
+				this.#applyView();
+			}
+
+			#pan(dxPx, dyPx) {
+				this.#view.x -= dxPx / this.#view.s;
+				this.#view.y -= dyPx / this.#view.s;
+				this.#applyView();
+			}
+
+			// Screen position of a hole (used by the tests)
+			holeToClient(x, y) {
+				const p = new DOMPoint(x, y).matrixTransform(this.#world.getScreenCTM());
+				return { x: p.x, y: p.y };
+			}
+
+			// Self-contained SVG of the board as shown (without selection, highlight and warnings) at 1:1 (2.54 mm per hole).
+			// The styles live in the page's CSS, so the computed values are written onto each element of the copy.
+			exportSvg() {
+				const props = ['fill', 'stroke', 'stroke-width', 'stroke-dasharray', 'stroke-linecap', 'opacity', 'paint-order',
+					'font-family', 'font-size', 'font-weight', 'text-anchor', 'dominant-baseline'];
+				const clone = this.#svg.cloneNode(true), src = this.#svg.querySelectorAll('*'), dst = clone.querySelectorAll('*');
+				src.forEach((el, i) => {
+					if (el.closest('defs'))
+						return;
+					const cs = getComputedStyle(el);
+					dst[i].setAttribute('style', props.map(n => `${n}:${cs.getPropertyValue(n)}`).join(';'));
+				});
+				clone.querySelectorAll('.overlay, .highlight, .markers, .selbox, .badbox, .wsel, .endsel, .endhit, .whit, .hit').forEach(el => el.remove());
+				clone.querySelectorAll('.ruler').forEach(el => el.style.fill = '#555');
+				clone.querySelectorAll('*').forEach(el => {
+					el.removeAttribute('class');
+					for (const a of [...el.attributes])
+						if (a.name.startsWith('data-'))
+							el.removeAttribute(a.name);
+				});
+				const e = this.#extent(), w = e.x1 - e.x0, h = e.y1 - e.y0;
+				clone.setAttribute('xmlns', SVGNS);
+				clone.setAttribute('viewBox', `${e.x0} ${e.y0} ${w} ${h}`);
+				clone.setAttribute('width', `${(w * 2.54).toFixed(1)}mm`);
+				clone.setAttribute('height', `${(h * 2.54).toFixed(1)}mm`);
+				clone.removeAttribute('style');
+				const title = document.createElementNS(SVGNS, 'title');
+				title.textContent = Store.doc.name;
+				clone.prepend(title);
+				return '<?xml version="1.0" encoding="UTF-8"?>\n' + new XMLSerializer().serializeToString(clone);
+			}
+
+			#print(before) { // print at 1:1 (2.54 mm per hole)
+				if (before) {
+					const e = this.#extent();
+					this.#svg.setAttribute('viewBox', `${e.x0} ${e.y0} ${e.x1 - e.x0} ${e.y1 - e.y0}`);
+					this.#svg.style.width = `${(e.x1 - e.x0) * 2.54}mm`;
+					this.#svg.style.height = `${(e.y1 - e.y0) * 2.54}mm`;
+				} else {
+					this.#svg.style.width = this.#svg.style.height = '';
+					this.#applyView();
+				}
+			}
+
+			// #endregion
+			// #region drawing
+
+			#refresh() {
+				if (!Store.doc)
+					return;
+				const { cols, rows } = Store.doc.board, key = `${cols}x${rows}`;
+				if (key !== this.#boardKey) {
+					this.#boardKey = key;
+					this.#renderBoard();
+				}
+				this.render();
+			}
+
+			#renderBoard() {
+				const { cols, rows } = Store.doc.board, L = this.#layer;
+				L.board.replaceChildren();
+				svgEl(L.board, 'rect', { class: 'boardBg', x: -0.85, y: -0.85, width: cols + 0.7, height: rows + 0.7, rx: 0.3 });
+				svgEl(L.board, 'rect', { x: -0.5, y: -0.5, width: cols, height: rows, fill: 'url(#padPattern)' });
+				L.rulers.replaceChildren();
+				for (let x = 0; x < cols; x++)
+					svgEl(L.rulers, 'text', { class: 'ruler', x, y: -1.3 }).textContent = Layout.colName(x);
+				for (let y = 0; y < rows; y++)
+					svgEl(L.rulers, 'text', { class: 'ruler', x: -1.35, y }).textContent = y + 1;
+			}
+
+			render() {
+				const doc = Store.doc, L = this.#layer, sel = Editor.selection;
+				if (!doc)
+					return;
+				this.#analysis = Layout.analyze(doc);
+				Editor.analysis = this.#analysis;
+
+				L.parts.replaceChildren();
+				for (const part of doc.parts) {
+					const def = Footprints.get(part.type), p = Footprints.params(part), b = def.bounds(p);
+					const g = svgEl(L.parts, 'g', { class: 'part', transform: `translate(${part.x} ${part.y}) rotate(${part.rot * 90})` });
+					g.dataset.part = part.id;
+					svgEl(g, 'rect', { class: 'hit', x: b.x0, y: b.y0, width: b.x1 - b.x0, height: b.y1 - b.y0 });
+					Footprints.draw(g, part.type, p, part.value);
+					const box = { x: b.x0 - 0.12, y: b.y0 - 0.12, width: b.x1 - b.x0 + 0.24, height: b.y1 - b.y0 + 0.24 };
+					if (this.#invalid.has(part.id))
+						svgEl(g, 'rect', { class: 'badbox', ...box });
+					else if (sel.has(part.id))
+						svgEl(g, 'rect', { class: 'selbox', ...box });
+				}
+
+				L.wires.replaceChildren();
+				L.ends.replaceChildren();
+				const solder = new Set();
+				for (const w of doc.wires) {
+					const xy = { x1: w.x1, y1: w.y1, x2: w.x2, y2: w.y2 };
+					const g = svgEl(L.wires, 'g', { class: 'wire' });
+					g.dataset.wire = w.id;
+					if (this.#invalid.has(w.id))
+						g.classList.add('bad');
+					if (sel.has(w.id))
+						svgEl(g, 'line', { class: 'wsel', ...xy });
+					svgEl(g, 'line', { class: 'wout', ...xy });
+					svgEl(g, 'line', { class: 'wcol', stroke: w.color, ...xy });
+					svgEl(g, 'line', { class: 'whit', ...xy });
+					solder.add(Layout.key(w.x1, w.y1)).add(Layout.key(w.x2, w.y2));
+				}
+				for (const k of solder) {
+					const [x, y] = k.split(',').map(Number);
+					svgEl(L.ends, 'circle', { class: 'solder', cx: x, cy: y, r: 0.2 });
+				}
+				for (const w of doc.wires)
+					for (const end of [1, 2]) {
+						const x = w['x' + end], y = w['y' + end];
+						if (sel.has(w.id))
+							svgEl(L.ends, 'circle', { class: 'endsel', cx: x, cy: y, r: 0.16 });
+						const h = svgEl(L.ends, 'circle', { class: 'endhit', cx: x, cy: y, r: 0.3 });
+						h.dataset.wire = w.id;
+						h.dataset.end = end;
+					}
+
+				this.#renderMarkers();
+				this.#renderLabels();
+				this.#renderHighlight();
+				this.#renderOverlay();
+				Editor.emit('analysis');
+				if (this.#hover)
+					Editor.emit('hover', { text: this.#hoverText(this.#hover.x, this.#hover.y) });
+			}
+
+			#renderMarkers() {
+				const L = this.#layer, a = this.#analysis;
+				L.markers.replaceChildren();
+				if (!Editor.showWarnings)
+					return;
+				for (const c of a.crossings)
+					svgEl(L.markers, 'circle', { class: 'mk-cross', cx: c.x, cy: c.y, r: 0.3 });
+				for (const o of a.overPins)
+					svgEl(L.markers, 'circle', { class: 'mk-over', cx: o.x, cy: o.y, r: 0.45 });
+				for (const [x, y] of a.dangling)
+					svgEl(L.markers, 'circle', { class: 'mk-loose', cx: x, cy: y, r: 0.32 });
+				for (const u of a.underParts)
+					svgEl(L.markers, 'line', { class: 'mk-under', x1: u.x1, y1: u.y1, x2: u.x2, y2: u.y2 });
+			}
+
+			#renderLabels() {
+				const L = this.#layer;
+				L.labels.replaceChildren();
+				if (!Editor.showLabels)
+					return;
+				for (const part of Store.doc.parts) {
+					const b = Footprints.bounds(part), cx = (b.x0 + b.x1) / 2, cy = (b.y0 + b.y1) / 2;
+					if (part.type === 'module') {
+						// the title goes in the space between the pin names; if that is too narrow, above the module
+						const title = part.value || 'Module';
+						let x0 = b.x0 + 0.3, x1 = b.x1 - 0.3;
+						for (const pin of Footprints.pins(part)) {
+							const [ux] = Footprints.rot(pin.side ? -1 : 1, 0, part.rot), len = pin.name ? 0.5 + pin.name.length * 0.24 : 0.5;
+							if (ux > 0)
+								x0 = Math.max(x0, pin.x + len);
+							else if (ux < 0)
+								x1 = Math.min(x1, pin.x - len);
+						}
+						const fs = Math.min(1, (x1 - x0) / (title.length * 0.6));
+						if (fs >= 0.45) {
+							const mx = (x0 + x1) / 2;
+							svgEl(L.labels, 'text', { class: 'lbl mod', x: mx, y: cy - 0.35, 'font-size': fs }).textContent = title;
+							svgEl(L.labels, 'text', { class: 'lbl mod ref', x: mx, y: cy + fs * 0.5 + 0.1 }).textContent = part.ref;
+						} else
+							svgEl(L.labels, 'text', { class: 'lbl', x: cx, y: b.y0 - 0.4 }).textContent = `${part.ref} ${title}`;
+						this.#renderPinNames(part);
+					} else {
+						const text = [part.ref, Values.normalize(part.type, part.value)].filter(Boolean).join(' ');
+						// a part whose body shows the value (colour bands, printed code) gets its label beside it
+						const at = !Values.marked(part) ? { x: cx, y: cy }
+							: part.rot % 2 ? { x: b.x1 + 0.2, y: cy, 'text-anchor': 'start' } : { x: cx, y: b.y0 - 0.3 };
+						if (text)
+							svgEl(L.labels, 'text', { class: 'lbl', ...at }).textContent = text;
+					}
+				}
+			}
+
+			#renderPinNames(part) {
+				Footprints.pins(part).forEach(pin => {
+					if (!pin.name)
+						return;
+					const inward = pin.side ? -1 : 1; // the right row points inwards to the left
+					const [ux, uy] = Footprints.rot(inward, 0, part.rot);
+					const x = pin.x + ux * 0.4, y = pin.y + uy * 0.4;
+					const attrs = ux
+						? { x, y, 'text-anchor': ux > 0 ? 'start' : 'end' }
+						: { x, y, 'text-anchor': uy < 0 ? 'start' : 'end', transform: `rotate(-90 ${x} ${y})` };
+					svgEl(this.#layer.labels, 'text', { class: 'pinlbl', ...attrs }).textContent = pin.name;
+				});
+			}
+
+			#renderHighlight() {
+				const L = this.#layer, h = this.#hover, doc = Store.doc;
+				L.highlight.replaceChildren();
+				L.hlUnder.replaceChildren();
+				if (!h || this.#gesture?.kind === 'pan' || !this.#analysis)
+					return;
+				const net = this.#analysis.netOf(h.x, h.y);
+				if (!net || (!net.wires.length && net.pins.length < 2))
+					return;
+				for (const id of net.wires) {
+					const w = Layout.wire(doc, id);
+					svgEl(L.hlUnder, 'line', { class: 'hlw', x1: w.x1, y1: w.y1, x2: w.x2, y2: w.y2 });
+				}
+				for (const k of net.holes) {
+					const [x, y] = k.split(',').map(Number);
+					svgEl(L.highlight, 'circle', { class: 'hlh', cx: x, cy: y, r: 0.42 });
+				}
+			}
+
+			#renderOverlay() {
+				const L = this.#layer, h = this.#hover, g = this.#gesture;
+				L.overlay.replaceChildren();
+				if (g?.kind === 'band') {
+					const x0 = Math.min(g.x0, g.x1), y0 = Math.min(g.y0, g.y1);
+					svgEl(L.overlay, 'rect', { class: 'band', x: x0, y: y0, width: Math.abs(g.x1 - g.x0), height: Math.abs(g.y1 - g.y0) });
+				}
+				if (!h)
+					return;
+				if (Editor.placing) {
+					const part = this.#ghostPart(h);
+					const def = Footprints.get(part.type), p = Footprints.params(part), b = def.bounds(p);
+					const gg = svgEl(L.overlay, 'g', { class: 'ghost', transform: `translate(${part.x} ${part.y}) rotate(${part.rot * 90})` });
+					Footprints.draw(gg, part.type, p);
+					if (this.#placeError(part))
+						svgEl(gg, 'rect', { class: 'badbox', x: b.x0, y: b.y0, width: b.x1 - b.x0, height: b.y1 - b.y0 });
+				}
+				if (Editor.tool === 'wire') {
+					const start = g?.kind === 'wire' ? g.start : this.#wireStart;
+					if (start && (start.x != h.x || start.y != h.y))
+						svgEl(L.overlay, 'line', { class: 'draft', stroke: Editor.wireColor, x1: start.x, y1: start.y, x2: h.x, y2: h.y });
+					if (Layout.inBoard(Store.doc, h.x, h.y))
+						svgEl(L.overlay, 'circle', { class: 'cursor', cx: h.x, cy: h.y, r: 0.38 });
+				}
+			}
+
+			#hoverText(x, y) {
+				const doc = Store.doc, a = this.#analysis;
+				if (!a || !Layout.inBoard(doc, x, y))
+					return '';
+				const out = [Layout.holeName(x, y)];
+				for (const { part, index } of a.pinsAt(x, y)) {
+					const name = Footprints.pinName(part, index);
+					out.push(`${part.ref || Footprints.get(part.type).name} pin ${index + 1}${name !== String(index + 1) ? ` (${name})` : ''}`);
+				}
+				const net = a.netOf(x, y);
+				if (net && (net.wires.length || net.pins.length > 1)) {
+					const names = [...new Set(net.pins.map(({ part, index }) => `${part.ref}.${Footprints.pinName(part, index)}`))];
+					out.push('Connected to: ' + (names.length ? names.slice(0, 14).join(', ') + (names.length > 14 ? ' …' : '') : 'wires only'));
+				}
+				return out.join(' · ');
+			}
+
+			// #endregion
+			// #region mouse
+
+			#initPointer() {
+				const svg = this.#svg;
+				svg.addEventListener('pointerdown', e => this.#down(e));
+				svg.addEventListener('pointermove', e => this.#move(e));
+				svg.addEventListener('pointerup', e => this.#up(e));
+				svg.addEventListener('pointercancel', () => this.cancel());
+				svg.addEventListener('pointerleave', () => { if (!this.#gesture) this.#setHover(null); });
+				svg.addEventListener('contextmenu', e => e.preventDefault());
+				svg.addEventListener('wheel', e => {
+					e.preventDefault();
+					const r = svg.getBoundingClientRect();
+					this.zoom(Math.exp(-e.deltaY * 0.0015), e.clientX - r.left, e.clientY - r.top);
+				}, { passive: false });
+				window.addEventListener('keydown', e => {
+					if (e.code === 'Space' && !e.target.closest?.('input, textarea, select')) {
+						e.preventDefault();
+						this.#space = true;
+					}
+				});
+				window.addEventListener('keyup', e => { if (e.code === 'Space') this.#space = false; });
+			}
+
+			#toWorld(e) {
+				const p = new DOMPoint(e.clientX, e.clientY).matrixTransform(this.#world.getScreenCTM().inverse());
+				return { x: p.x, y: p.y, hole: { x: Math.round(p.x), y: Math.round(p.y) } };
+			}
+
+			#setHover(hole) {
+				const h = this.#hover;
+				if ((!h && !hole) || (h && hole && h.x === hole.x && h.y === hole.y))
+					return false;
+				this.#hover = hole;
+				this.#renderHighlight();
+				this.#renderOverlay();
+				Editor.emit('hover', { text: hole ? this.#hoverText(hole.x, hole.y) : '' });
+				return true;
+			}
+
+			#startGesture(e, gesture) {
+				this.#gesture = gesture;
+				this.#svg.setPointerCapture(e.pointerId);
+			}
+
+			#down(e) {
+				const pt = this.#toWorld(e), hole = pt.hole, doc = Store.doc;
+				this.#setHover(hole);
+				// panning: middle button, space + left, or right button when there is nothing to cancel
+				if (e.button === 1 || (e.button === 0 && this.#space) || (e.button === 2 && !Editor.placing && !this.#wireStart))
+					return this.#startGesture(e, { kind: 'pan', px: e.clientX, py: e.clientY });
+				if (e.button === 2) { // right-click cancels placing or a wire
+					if (!this.cancel())
+						Editor.setTool(Editor.tool);
+					return;
+				}
+				if (e.button !== 0)
+					return;
+				if (Editor.placing)
+					return this.#placeAt(hole);
+				if (Editor.tool === 'wire') {
+					if (!Layout.inBoard(doc, hole.x, hole.y))
+						return;
+					const s = this.#wireStart;
+					if (!s)
+						return this.#startGesture(e, { kind: 'wire', start: hole });
+					// click by click: the wire ends here and the next one starts in the same hole (click the same hole again to stop)
+					if (s.x === hole.x && s.y === hole.y)
+						this.#wireStart = null;
+					else if (this.#addWire(s, hole))
+						this.#wireStart = hole;
+					this.#renderOverlay();
+					return;
+				}
+				const endEl = e.target.closest?.('.endhit');
+				const id = endEl?.dataset.wire ?? e.target.closest?.('[data-wire]')?.dataset.wire ?? e.target.closest?.('[data-part]')?.dataset.part;
+				if (endEl) {
+					// dragging an end moves every wire end in that hole, so joints stay together; Shift moves only this one
+					const wire = Layout.wire(doc, id), end = Number(endEl.dataset.end);
+					const x = wire['x' + end], y = wire['y' + end];
+					const ends = e.shiftKey ? [{ wire, end }] : doc.wires.flatMap(w => [1, 2].filter(n => w['x' + n] == x && w['y' + n] == y).map(n => ({ wire: w, end: n })));
+					return this.#startGesture(e, { kind: 'end', wire, ends, shift: e.shiftKey, before: Store.snapshot(), moved: false });
+				}
+				if (id && e.shiftKey)
+					return Editor.toggle(id);
+				if (id) {
+					if (!Editor.selection.has(id))
+						Editor.select([id]);
+					return this.#startGesture(e, { kind: 'move', start: hole, dx: 0, dy: 0, before: Store.snapshot(), plan: Layout.movePlan(doc, Editor.selection), connections: Layout.connections(doc) });
+				}
+				if (!e.shiftKey)
+					Editor.clearSelection();
+				this.#startGesture(e, { kind: 'band', x0: pt.x, y0: pt.y, x1: pt.x, y1: pt.y, add: e.shiftKey });
+			}
+
+			#move(e) {
+				const g = this.#gesture;
+				if (g?.kind === 'pan') {
+					this.classList.add('panning');
+					this.#pan(e.clientX - g.px, e.clientY - g.py);
+					g.px = e.clientX;
+					g.py = e.clientY;
+					return;
+				}
+				const pt = this.#toWorld(e), hole = pt.hole;
+				const changed = this.#setHover(hole);
+				if (g?.kind === 'band') {
+					g.x1 = pt.x;
+					g.y1 = pt.y;
+					this.#renderOverlay();
+				}
+				if (!changed || !g)
+					return;
+				if (g.kind === 'move') {
+					g.dx = hole.x - g.start.x;
+					g.dy = hole.y - g.start.y;
+					g.plan.apply(g.dx, g.dy);
+					const ids = [...g.plan.parts.map(p => p.part.id), ...g.plan.ends.map(x => x.wire.id)];
+					g.error = Layout.validate(Store.doc, new Set(ids)) ?? Layout.connectionChange(Store.doc, g.connections);
+					this.#invalid = new Set(g.error ? ids : []);
+					this.render();
+				} else if (g.kind === 'end') {
+					g.moved = true;
+					for (const { wire, end } of g.ends) {
+						wire['x' + end] = hole.x;
+						wire['y' + end] = hole.y;
+					}
+					const ids = new Set(g.ends.map(x => x.wire.id));
+					g.error = Layout.validate(Store.doc, ids) ?? g.ends.map(x => this.#duplicateWire(x.wire)).find(Boolean) ?? null;
+					this.#invalid = g.error ? ids : new Set();
+					this.render();
+				}
+			}
+
+			#up(e) {
+				const g = this.#gesture;
+				if (!g)
+					return;
+				this.#gesture = null;
+				this.#invalid.clear();
+				this.classList.remove('panning');
+				if (this.#svg.hasPointerCapture(e.pointerId))
+					this.#svg.releasePointerCapture(e.pointerId);
+				const doc = Store.doc, hole = this.#toWorld(e).hole;
+				switch (g.kind) {
+					case 'band': {
+						const x0 = Math.min(g.x0, g.x1), x1 = Math.max(g.x0, g.x1), y0 = Math.min(g.y0, g.y1), y1 = Math.max(g.y0, g.y1);
+						if (x1 - x0 < 0.3 && y1 - y0 < 0.3)
+							break;
+						const inside = (x, y) => x >= x0 && x <= x1 && y >= y0 && y <= y1;
+						const ids = doc.parts.filter(p => Footprints.pins(p).every(pin => inside(pin.x, pin.y))).map(p => p.id)
+							.concat(doc.wires.filter(w => inside(w.x1, w.y1) && inside(w.x2, w.y2)).map(w => w.id));
+						Editor.select(ids, g.add);
+						break;
+					}
+					case 'move':
+						this.#finish(g.before, g.error);
+						break;
+					case 'end':
+						if (!g.moved && g.shift)
+							Editor.toggle(g.wire.id);
+						else if (!g.moved)
+							Editor.select([g.wire.id]);
+						else
+							this.#finish(g.before, g.error);
+						break;
+					case 'wire':
+						if (hole.x === g.start.x && hole.y === g.start.y)
+							this.#wireStart = g.start; // a click: continue click by click
+						else
+							this.#addWire(g.start, hole);
+						break;
+				}
+				this.render();
+			}
+
+			#finish(before, error) {
+				if (error) {
+					Store.restore(before);
+					Editor.message(error, true);
+				} else
+					Store.commit(before);
+			}
+
+			// Cancels a drag or a wire in progress. Returns true if there was something to cancel.
+			cancel() {
+				const g = this.#gesture;
+				if (g) {
+					this.#gesture = null;
+					this.#invalid.clear();
+					this.classList.remove('panning');
+					if (g.before)
+						Store.restore(g.before);
+					this.render();
+					return true;
+				}
+				if (this.#wireStart) {
+					this.#wireStart = null;
+					this.#renderOverlay();
+					return true;
+				}
+				return false;
+			}
+
+			#duplicateWire(wire) {
+				const same = w => w !== wire && w.id !== wire.id && (
+					(w.x1 == wire.x1 && w.y1 == wire.y1 && w.x2 == wire.x2 && w.y2 == wire.y2) ||
+					(w.x1 == wire.x2 && w.y1 == wire.y2 && w.x2 == wire.x1 && w.y2 == wire.y1));
+				return Store.doc.wires.some(same) ? 'There is already a wire between those two holes.' : null;
+			}
+
+			#addWire(a, b) {
+				if (!Layout.inBoard(Store.doc, b.x, b.y) || (a.x === b.x && a.y === b.y))
+					return false;
+				const wire = { id: Store.newId('w'), x1: a.x, y1: a.y, x2: b.x, y2: b.y, color: Editor.wireColor };
+				const error = this.#duplicateWire(wire);
+				if (error) {
+					Editor.message(error, true);
+					return false;
+				}
+				Store.change(doc => { doc.wires.push(wire); });
+				return true;
+			}
+
+			#ghostPart(hole) {
+				const pl = Editor.placing;
+				return { id: '', type: pl.type, ref: '', value: pl.value, params: pl.params, rot: pl.rot, x: hole.x, y: hole.y };
+			}
+
+			#placeError(part) {
+				for (const pin of Footprints.pins(part)) {
+					if (!Layout.inBoard(Store.doc, pin.x, pin.y))
+						return 'The part must be entirely on the board.';
+					if (this.#analysis.pinsAt(pin.x, pin.y).length)
+						return `There is already a pin in ${Layout.holeName(pin.x, pin.y)}.`;
+				}
+				return null;
+			}
+
+			#placeAt(hole) {
+				const part = this.#ghostPart(hole), error = this.#placeError(part);
+				if (error)
+					return Editor.message(error, true);
+				part.id = Store.newId('p');
+				part.params = Footprints.params(part);
+				Store.change(doc => {
+					part.ref = Layout.nextRef(doc, Footprints.get(part.type).prefix);
+					doc.parts.push(part);
+				});
+				Editor.select([part.id]);
+			}
+
+			// #endregion
+		}
+		customElements.define('perf-board', PerfBoard);
+	</script>
+
+	<!-- #endregion -->
+	<!-- #region Actions -->
+
+	<script>
+		// Actions used from the toolbar, the properties panel and the keyboard
+		class Actions {
+
+			// Runs fn(doc) as one change and validates the result; fn returns the ids to check (null = everything)
+			static #edit(fn, check = null) {
+				const before = Store.snapshot();
+				const ids = fn(Store.doc);
+				const error = Layout.validate(Store.doc, ids) ?? check?.(Store.doc) ?? null;
+				if (error) {
+					Store.restore(before);
+					Editor.message(error, true);
+					return false;
+				}
+				Store.commit(before);
+				return true;
+			}
+
+			static deleteSelection() {
+				const ids = Editor.selection;
+				if (!ids.size)
+					return;
+				Store.change(doc => {
+					doc.parts = doc.parts.filter(p => !ids.has(p.id));
+					doc.wires = doc.wires.filter(w => !ids.has(w.id));
+				});
+				Editor.clearSelection();
+			}
+
+			static rotate(dir = 1) {
+				if (Editor.placing) {
+					Editor.placing.rot = (Editor.placing.rot + dir + 4) % 4;
+					Editor.emit('state');
+					return;
+				}
+				const parts = Editor.selectedParts();
+				if (parts.length)
+					this.#edit(doc => {
+						Layout.rotateParts(doc, parts, dir);
+						return new Set(parts.map(p => p.id));
+					});
+			}
+
+			static move(dx, dy) {
+				if (!Editor.selection.size)
+					return;
+				const connections = Layout.connections(Store.doc);
+				this.#edit(doc => {
+					const plan = Layout.movePlan(doc, Editor.selection);
+					plan.apply(dx, dy);
+					return new Set([...plan.parts.map(p => p.part.id), ...plan.ends.map(e => e.wire.id)]);
+				}, doc => Layout.connectionChange(doc, connections));
+			}
+
+			static updatePart(id, changes) {
+				const part = Layout.part(Store.doc, id);
+				if (part)
+					this.#edit(doc => {
+						Layout.updateParts(doc, [{ part, changes }]);
+						return new Set([id]);
+					});
+			}
+
+			static duplicate() {
+				const parts = Editor.selectedParts(), wires = Editor.selectedWires();
+				if (!parts.length && !wires.length)
+					return;
+				for (const [dx, dy] of [[2, 2], [0, 2], [2, 0], [-2, 2], [2, -2], [0, -2], [-2, 0], [-2, -2], [4, 4], [0, 4], [4, 0]]) {
+					const before = Store.snapshot(), doc = Store.doc, ids = new Set();
+					for (const p of parts) {
+						const copy = { ...structuredClone(p), id: Store.newId('p'), x: p.x + dx, y: p.y + dy };
+						copy.ref = Layout.nextRef(doc, Footprints.get(p.type).prefix);
+						doc.parts.push(copy);
+						ids.add(copy.id);
+					}
+					for (const w of wires) {
+						const copy = { ...w, id: Store.newId('w'), x1: w.x1 + dx, y1: w.y1 + dy, x2: w.x2 + dx, y2: w.y2 + dy };
+						doc.wires.push(copy);
+						ids.add(copy.id);
+					}
+					if (!Layout.validate(doc, ids)) {
+						Store.commit(before);
+						Editor.select(ids);
+						return;
+					}
+					Store.doc = JSON.parse(before); // try the next position
+				}
+				Editor.message('There is no room for a copy next to it.', true);
+			}
+
+			static selectAll() {
+				const doc = Store.doc;
+				Editor.select([...doc.parts.map(p => p.id), ...doc.wires.map(w => w.id)]);
+			}
+
+			static setWireColor(color) {
+				Editor.set('wireColor', color);
+				const wires = Editor.selectedWires();
+				if (wires.length)
+					Store.change(() => wires.forEach(w => w.color = color));
+			}
+
+			static rename(name) {
+				Store.change(doc => { doc.name = name.trim() || 'Layout'; });
+			}
+
+			static resizeBoard(cols, rows) {
+				return this.#edit(doc => {
+					doc.board = { cols, rows };
+					return null;
+				});
+			}
+
+			static newLayout() {
+				const doc = Store.doc;
+				if ((doc.parts.length || doc.wires.length) && !confirm('Start a new, empty layout?\nThe current one can be brought back with Undo (Ctrl+Z) as long as the page stays open.'))
+					return;
+				Editor.clearSelection();
+				Store.replace(Store.newDoc(doc.board.cols, doc.board.rows));
+			}
+
+			static saveFile() {
+				FileHelper.download(Store.fileName(), Store.exportText());
+			}
+
+			static exportSvg() {
+				const name = Store.fileName().replace(/\.perf\.json$/, '.svg');
+				FileHelper.download(name, document.querySelector('perf-board').exportSvg(), 'image/svg+xml');
+			}
+
+			static async openFile() {
+				const [file] = await FileHelper.pick('.json,application/json');
+				if (!file)
+					return;
+				try {
+					const { doc, skipped } = Store.sanitize(JSON.parse(await file.text()));
+					Editor.clearSelection();
+					Store.replace(doc);
+					Editor.message(`Loaded "${doc.name}"${skipped ? ` (${skipped} unknown parts skipped)` : ''}. Undo (Ctrl+Z) brings the previous layout back.`);
+				} catch (e) {
+					Editor.message(`Could not read the file: ${e.message}`, true);
+				}
+			}
+
+			// Parts list: parts grouped by type, package and value
+			static bom() {
+				const groups = new Map();
+				for (const part of Store.doc.parts) {
+					const name = Footprints.get(part.type).name, summary = Footprints.summary(part);
+					const value = Values.normalize(part.type, part.value), key = `${name}|${summary}|${value}`;
+					if (!groups.has(key))
+						groups.set(key, { name, summary, value, refs: [] });
+					groups.get(key).refs.push(part.ref);
+				}
+				const natural = (a, b) => a.localeCompare(b, 'en', { numeric: true });
+				return [...groups.values()].map(g => ({ ...g, refs: g.refs.sort(natural) })).sort((a, b) => natural(a.refs[0], b.refs[0]));
+			}
+		}
+	</script>
+
+	<!-- #endregion -->
+	<!-- #region Toolbar -->
+
+	<style>
+		perf-toolbar {
+			display: flex;
+			flex-wrap: wrap;
+			align-items: center;
+			gap: 0.35em 0.9em;
+			padding: 0.4em 0.6em;
+			background-color: var(--panel-color);
+			border-bottom: 1px solid var(--line-color);
+		}
+
+		perf-toolbar .title {
+			font-weight: bold;
+			font-size: 1.1em;
+			margin-right: 0.5em;
+			max-width: 18em;
+			overflow: hidden;
+			text-overflow: ellipsis;
+			white-space: nowrap;
+		}
+
+		perf-toolbar .group {
+			display: flex;
+			align-items: center;
+			gap: 0.2em;
+		}
+
+		perf-toolbar button {
+			padding: 0.25em 0.6em;
+			border: 1px solid var(--line-color);
+			border-radius: 0.3em;
+			background-color: var(--background-color);
+		}
+
+		perf-toolbar button:hover:not(:disabled) {
+			background-color: var(--hover-color);
+		}
+
+		perf-toolbar button.active {
+			background-color: var(--accent-color);
+			border-color: var(--accent-color);
+			color: white;
+		}
+
+	</style>
+
+	<script>
+		class PerfToolbar extends ControlBase {
+
+			#title;
+			#undo;
+			#redo;
+			#toggles = {};
+
+			init() {
+				this.#title = this.createElement(this, 'span', 'title');
+				const button = (group, text, title, onClick) => {
+					const b = this.createElement(group, 'button');
+					b.type = 'button';
+					b.textContent = text;
+					b.title = title;
+					b.addEventListener('click', onClick);
+					return b;
+				};
+				const file = this.createElement(this, 'div', 'group');
+				button(file, 'New', 'Start a new, empty layout', () => Actions.newLayout());
+				button(file, 'Open…', 'Load a layout from a file (Ctrl+O)', () => Actions.openFile());
+				button(file, 'Save file', 'Save the layout as a file (Ctrl+S)', () => Actions.saveFile());
+				button(file, 'Export SVG', 'Save the board as an SVG image, e.g. for a web page', () => Actions.exportSvg());
+				button(file, 'Parts list', 'Show the bill of materials', () => document.querySelector('popup-bom').show());
+				button(file, 'Print', 'Print the board at 1:1 scale', () => window.print());
+
+				const edit = this.createElement(this, 'div', 'group');
+				this.#undo = button(edit, '↶ Undo', 'Undo (Ctrl+Z)', () => Store.undo());
+				this.#redo = button(edit, '↷ Redo', 'Redo (Ctrl+Y)', () => Store.redo());
+
+				const view = this.createElement(this, 'div', 'group');
+				this.#toggles.showLabels = button(view, 'Labels', 'Show names and values (T)', () => Editor.set('showLabels', !Editor.showLabels));
+				this.#toggles.showWarnings = button(view, 'Warnings', 'Mark crossings, loose ends and wires passing over pins', () => Editor.set('showWarnings', !Editor.showWarnings));
+				button(view, '−', 'Zoom out', () => document.querySelector('perf-board').zoom(1 / 1.25));
+				button(view, '+', 'Zoom in', () => document.querySelector('perf-board').zoom(1.25));
+				button(view, 'Fit', 'Show the whole board (F)', () => document.querySelector('perf-board').fit());
+
+				this.onDataChanged(() => this.update());
+				this.onEditor('state', () => this.update());
+				this.update();
+			}
+
+			update() {
+				if (!Store.doc)
+					return;
+				this.#title.textContent = Store.doc.name;
+				this.#title.title = Store.doc.name;
+				this.#undo.disabled = !Store.canUndo;
+				this.#redo.disabled = !Store.canRedo;
+				for (const [name, b] of Object.entries(this.#toggles))
+					b.classList.toggle('active', !!Editor[name]);
+			}
+		}
+		customElements.define('perf-toolbar', PerfToolbar);
+	</script>
+
+	<!-- #endregion -->
+	<!-- #region Palette -->
+
+	<style>
+		perf-palette {
+			display: block;
+			overflow-y: auto;
+			background-color: var(--panel-color);
+			border-right: 1px solid var(--line-color);
+			padding: 0.3em 0;
+		}
+
+		perf-palette details {
+			margin-bottom: 0.2em;
+		}
+
+		perf-palette summary {
+			font-weight: bold;
+			padding: 0.3em 0.6em;
+			cursor: pointer;
+		}
+
+		perf-palette button {
+			display: flex;
+			align-items: center;
+			gap: 0.5em;
+			width: 100%;
+			padding: 0.2em 0.6em 0.2em 1em;
+			border: none;
+			background: none;
+			text-align: left;
+		}
+
+		perf-palette button:hover {
+			background-color: var(--hover-color);
+		}
+
+		perf-palette button.active {
+			background-color: var(--accent-color);
+			color: white;
+		}
+
+		perf-palette .icon {
+			width: 2.2em;
+			height: 2.2em;
+			flex: none;
+			background-color: #dcc28f;
+			border-radius: 0.2em;
+		}
+
+		perf-palette .module {
+			font-weight: bold;
+		}
+
+		perf-palette .tool {
+			font-weight: bold;
+		}
+
+		perf-palette .swatches {
+			display: flex;
+			flex-wrap: wrap;
+			gap: 0.35em;
+			padding: 0.3em 0.6em 0.5em 1em;
+		}
+
+		perf-palette .swatches button {
+			width: 1.5em;
+			height: 1.5em;
+			padding: 0;
+			border-radius: 50%;
+			border: 1px solid #0006;
+		}
+
+		perf-palette .swatches button.active {
+			outline: 2px solid var(--accent-color);
+			outline-offset: 2px;
+		}
+
+		perf-palette .select {
+			margin-bottom: 0.3em;
+		}
+	</style>
+
+	<script>
+		// The left-hand menu: the Select tool, the Wire tool with its colours, and the components grouped by kind.
+		// A click on a component starts placing the chosen variant.
+		class PerfPalette extends ControlBase {
+
+			#active = null;
+			#select;
+			#wire;
+			#wireIcon;
+			#swatches = [];
+
+			init() {
+				const arrow = svgEl(null, 'svg', { viewBox: '0 0 10 10', class: 'icon' });
+				svgEl(arrow, 'path', { d: 'M3 1.5 L3 8.2 L4.6 6.7 L5.8 9 L6.9 8.5 L5.8 6.2 L7.8 6.1 Z', fill: '#222', stroke: '#fff', 'stroke-width': 0.4, 'stroke-linejoin': 'round' });
+				this.#select = this.#entry(this, 'Select', arrow, () => Editor.setTool('select'));
+				this.#select.classList.add('tool', 'select');
+				this.#select.title = 'Select and move (V)';
+
+				const wires = this.createElement(this, 'details');
+				wires.open = true;
+				this.createElement(wires, 'summary').textContent = 'Wires';
+				const icon = svgEl(null, 'svg', { viewBox: '-0.7 -0.7 4.4 4.4', class: 'icon' });
+				svgEl(icon, 'line', { x1: 0, y1: 3, x2: 3, y2: 0, stroke: '#0008', 'stroke-width': 0.5, 'stroke-linecap': 'round' });
+				this.#wireIcon = svgEl(icon, 'line', { x1: 0, y1: 3, x2: 3, y2: 0, 'stroke-width': 0.36, 'stroke-linecap': 'round' });
+				for (const [x, y] of [[0, 3], [3, 0]])
+					svgEl(icon, 'circle', { cx: x, cy: y, r: 0.3, fill: '#d9dde1', stroke: '#6c757d', 'stroke-width': 0.06 });
+				this.#wire = this.#entry(wires, 'Draw wire', icon, () => Editor.setTool('wire'));
+				this.#wire.classList.add('tool');
+				this.#wire.title = 'Draw wires (W)';
+				const swatches = this.createElement(wires, 'div', 'swatches');
+				for (const c of Store.WIRE_COLORS) {
+					const b = this.createElement(swatches, 'button');
+					b.type = 'button';
+					b.title = `Wire colour: ${c.label}`;
+					b.style.backgroundColor = c.v;
+					b.dataset.color = c.v;
+					b.addEventListener('click', () => {
+						Actions.setWireColor(c.v);
+						if (!Editor.selectedWires().length)
+							Editor.setTool('wire'); // picking a colour with no wire selected means "draw in this colour"
+					});
+					this.#swatches.push(b);
+				}
+
+				for (const { group, items } of Footprints.PALETTE) {
+					const det = this.createElement(this, 'details');
+					det.open = true;
+					this.createElement(det, 'summary').textContent = group;
+					for (const entry of items)
+						this.#entry(det, entry.label, Footprints.icon(entry.type, entry.params), b => {
+							Editor.place(entry);
+							this.#setActive(b);
+						});
+				}
+				const det = this.createElement(this, 'details');
+				det.open = true;
+				this.createElement(det, 'summary').textContent = 'Modules';
+				this.#entry(det, 'Module…', Footprints.icon('module', { rows: 2, n: 5, spacing: 4 }),
+					() => document.querySelector('popup-module').show()).classList.add('module');
+				this.onEditor('state', () => this.#update());
+				this.#update();
+			}
+
+			#update() {
+				if (!Editor.placing)
+					this.#setActive(null);
+				this.#select.classList.toggle('active', Editor.tool === 'select' && !Editor.placing);
+				this.#wire.classList.toggle('active', Editor.tool === 'wire' && !Editor.placing);
+				this.#wireIcon.setAttribute('stroke', Editor.wireColor);
+				for (const b of this.#swatches)
+					b.classList.toggle('active', b.dataset.color === Editor.wireColor);
+			}
+
+			#entry(parent, label, icon, onClick) {
+				const b = this.createElement(parent, 'button');
+				b.type = 'button';
+				b.appendChild(icon);
+				this.createElement(b, 'span').textContent = label;
+				b.addEventListener('click', () => onClick(b));
+				return b;
+			}
+
+			#setActive(b) {
+				this.#active?.classList.remove('active');
+				this.#active = b;
+				b?.classList.add('active');
+			}
+		}
+		customElements.define('perf-palette', PerfPalette);
+	</script>
+
+	<!-- #endregion -->
+	<!-- #region Status bar -->
+
+	<style>
+		perf-status {
+			display: flex;
+			gap: 1.5em;
+			align-items: center;
+			padding: 0.3em 0.6em;
+			background-color: var(--panel-color);
+			border-top: 1px solid var(--line-color);
+			white-space: nowrap;
+			overflow: hidden;
+		}
+
+		perf-status .hover {
+			flex: 1 1 40%;
+			overflow: hidden;
+			text-overflow: ellipsis;
+		}
+
+		perf-status .hint {
+			flex: 1 1 40%;
+			color: var(--muted-color);
+			overflow: hidden;
+			text-overflow: ellipsis;
+		}
+
+		perf-status .hint.message {
+			color: var(--ok-color);
+			font-weight: bold;
+		}
+
+		perf-status .hint.error {
+			color: var(--warning-color);
+		}
+
+		perf-status .bad {
+			color: var(--warning-color);
+			font-weight: bold;
+		}
+	</style>
+
+	<script>
+		class PerfStatus extends ControlBase {
+
+			#hover;
+			#hint;
+			#stats;
+			#timer = null;
+
+			init() {
+				this.#hover = this.createElement(this, 'span', 'hover');
+				this.#hint = this.createElement(this, 'span', 'hint');
+				this.#stats = this.createElement(this, 'span', 'stats');
+				this.onEditor('hover', d => this.#hover.textContent = d.text);
+				this.onEditor('state', () => this.#showHint());
+				this.onEditor('analysis', () => this.#showStats());
+				this.onEditor('message', d => {
+					clearTimeout(this.#timer);
+					this.#hint.textContent = d.text;
+					this.#hint.title = d.text;
+					this.#hint.className = `hint message${d.isError ? ' error' : ''}`;
+					this.#timer = setTimeout(() => this.#showHint(), d.isError ? 6000 : 4000);
+				});
+				this.#showHint();
+				if (Editor.analysis)
+					this.#showStats();
+			}
+
+			#showHint() {
+				this.#timer = null;
+				this.#hint.className = 'hint';
+				this.#hint.textContent = Editor.placing
+					? 'Click to place · R rotates · Esc or right-click stops'
+					: Editor.tool === 'wire'
+						? 'Drag from hole to hole, or click hole by hole · click the same hole again or Esc to stop'
+						: 'Drag to move · drag a wire end to move all ends in that hole (Shift: only that wire) · Shift+click selects more · drag on an empty area to select';
+				this.#hint.title = this.#hint.textContent;
+			}
+
+			#showStats() {
+				const a = Editor.analysis, doc = Store.doc;
+				this.#stats.replaceChildren();
+				const item = (text, bad) => {
+					if (this.#stats.childNodes.length)
+						this.#stats.append(' · ');
+					this.createElement(this.#stats, 'span', bad ? 'bad' : null).textContent = text;
+				};
+				item(`${doc.parts.length} part${doc.parts.length === 1 ? '' : 's'}`);
+				item(`${doc.wires.length} wire${doc.wires.length === 1 ? '' : 's'} (${(a.wireLength / 10).toFixed(1)} cm)`);
+				item(`Crossings: ${a.crossings.length}`, a.crossings.length > 0);
+				item(`Loose ends: ${a.dangling.length}`, a.dangling.length > 0);
+				item(`Over pins: ${a.overPins.length}`, a.overPins.length > 0);
+				item(`Under parts: ${a.underParts.length}`, a.underParts.length > 0);
+			}
+		}
+		customElements.define('perf-status', PerfStatus);
+	</script>
+
+	<!-- #endregion -->
+	<!-- #region Colour code picker -->
+
+	<style>
+		.codeBox {
+			display: block;
+			margin-bottom: 0.8em;
+		}
+
+		.codeBox h4 {
+			margin: 0 0 0.4em 0;
+		}
+
+		.codeBox svg {
+			display: block;
+			width: 100%;
+			height: 2.6em;
+			margin-bottom: 0.5em;
+			background-color: #dcc28f;
+			border-radius: 0.3em;
+		}
+
+		.codeBox .rows {
+			display: grid;
+			grid-template-columns: auto 1fr;
+			gap: 0.3em 0.6em;
+			align-items: center;
+		}
+
+		.codeBox select,
+		.codeBox input {
+			min-width: 0;
+			width: 100%;
+			box-sizing: border-box;
+		}
+
+		.codeBox .hint {
+			margin-top: 0.4em;
+			color: var(--muted-color);
+			font-size: 0.85em;
+		}
+
+		.codeBox .hint.warn {
+			color: var(--warning-color);
+		}
+	</style>
+
+	<script>
+		// Colour bands for a resistor. Typing a value sets the bands; picking bands sets the value.
+		class PerfColourCode extends ControlBase {
+
+			static #contrast(hex) {
+				const [r, g, b] = [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16));
+				return 0.299 * r + 0.587 * g + 0.114 * b > 140 ? '#000' : '#fff';
+			}
+
+			show(part) {
+				this.replaceChildren();
+				this.classList.add('codeBox');
+				const p = Footprints.params(part), n = p.bands;
+				const ohms = ColourCode.parse(part.value), enc = ColourCode.encode(ohms, n);
+				const shown = enc ?? ColourCode.encode(10000, n); // something to start from
+
+				this.createElement(this, 'h4').textContent = 'Colour code';
+				const svg = svgEl(this, 'svg', { viewBox: '-0.4 -0.6 5.8 1.2' });
+				Footprints.draw(svgEl(svg, 'g'), 'res', { ...p, span: 5 }, ColourCode.format(ColourCode.decode(shown.digits, shown.mult)));
+
+				const rows = this.createElement(this, 'div', 'rows');
+				const field = (label, key, options, value, onChange) => {
+					const l = this.createElement(rows, 'label');
+					l.textContent = label;
+					const s = this.createElement(rows, 'select');
+					s.id = Store.newId('f');
+					s.dataset.key = key;
+					l.htmlFor = s.id;
+					for (const o of options) {
+						const opt = this.createElement(s, 'option');
+						opt.value = o.v;
+						opt.textContent = o.label;
+						if (o.hex) {
+							opt.style.backgroundColor = o.hex;
+							opt.style.color = PerfColourCode.#contrast(o.hex);
+						}
+					}
+					s.value = value;
+					const hex = options.find(o => o.v == s.value)?.hex;
+					if (hex) {
+						s.style.backgroundColor = hex;
+						s.style.color = PerfColourCode.#contrast(hex);
+					}
+					s.addEventListener('change', () => onChange(s.value));
+					return s;
+				};
+
+				const digits = ColourCode.COLOURS.filter(c => c.digit !== undefined).map(c => ({ v: c.key, label: `${c.digit} ${c.name}`, hex: c.hex }));
+				const mults = ColourCode.COLOURS.map(c => ({ v: c.key, label: `×${ColourCode.format(10 ** c.exp)} ${c.name}`, hex: c.hex }));
+				const tols = ColourCode.COLOURS.filter(c => c.tol).map(c => ({ v: c.key, label: `±${c.tol} % ${c.name}`, hex: c.hex }));
+				const picked = [...shown.digits];
+				let mult = shown.mult;
+				const apply = () => Actions.updatePart(part.id, { value: `${ColourCode.format(ColourCode.decode(picked, mult))}Ω` });
+
+				field('Bands', 'bands', [{ v: 4, label: '4 bands' }, { v: 5, label: '5 bands' }], n,
+					v => Actions.updatePart(part.id, { params: { ...p, bands: Number(v) } }));
+				const ordinal = ['1st', '2nd', '3rd'];
+				picked.forEach((key, i) => field(`${ordinal[i]} digit`, `band${i}`, digits, key, v => { picked[i] = v; apply(); }));
+				field('Multiplier', 'mult', mults, mult, v => { mult = v; apply(); });
+				field('Tolerance', 'tol', tols, p.tol, v => Actions.updatePart(part.id, { params: { ...p, tol: v } }));
+
+				const hint = this.createElement(this, 'div', 'hint');
+				if (!part.value)
+					hint.textContent = 'Type a value above (e.g. 4k7 or 10k) or pick the colours.';
+				else if (ohms === null) {
+					hint.textContent = `"${part.value}" is not a resistance value – picking colours will replace it.`;
+					hint.classList.add('warn');
+				} else if (!enc) {
+					hint.textContent = `${part.value} is outside what colour bands can show.`;
+					hint.classList.add('warn');
+				} else if (!enc.exact) {
+					hint.textContent = `${part.value} cannot be shown exactly with ${n} bands${n == 4 ? ' – try 5 bands' : ''}. The bands show ${ColourCode.format(ColourCode.decode(enc.digits, enc.mult))}Ω.`;
+					hint.classList.add('warn');
+				} else
+					hint.textContent = `${ColourCode.format(ohms)}Ω ${tolText(p)}`;
+				return this;
+			}
+		}
+		customElements.define('perf-colour-code', PerfColourCode);
+
+		// Printed code for ceramic and film capacitors. Typing a value shows the code; typing a code sets the value.
+		class PerfCapCode extends ControlBase {
+
+			static #sup = n => String(n).replace(/./g, c => '⁰¹²³⁴⁵⁶⁷⁸⁹⁻'['0123456789-'.indexOf(c)]);
+
+			show(part) {
+				this.replaceChildren();
+				this.classList.add('codeBox');
+				const p = Footprints.params(part), pf = CapCode.parse(part.value), enc = CapCode.encode(pf);
+
+				this.createElement(this, 'h4').textContent = 'Printed code';
+				const rows = this.createElement(this, 'div', 'rows');
+				const label = (text, el) => {
+					const l = document.createElement('label');
+					l.textContent = text;
+					el.id = Store.newId('f');
+					l.htmlFor = el.id;
+					rows.append(l, el);
+					return el;
+				};
+				const code = label('Code', document.createElement('input'));
+				code.dataset.key = 'code';
+				code.placeholder = 'e.g. 104 or 104K';
+				code.value = enc ? enc.code + p.tolLetter : '';
+				code.addEventListener('change', () => {
+					const d = CapCode.decode(code.value);
+					if (!d)
+						return Editor.message('Not a capacitor code: use three digits like 104, optionally followed by a tolerance letter (104K).', true);
+					Actions.updatePart(part.id, { value: CapCode.format(d.pf), params: { ...p, tolLetter: d.tol ?? p.tolLetter } });
+				});
+				const tol = label('Tolerance', document.createElement('select'));
+				tol.dataset.key = 'tolLetter';
+				for (const t of CapCode.TOLERANCES) {
+					const o = this.createElement(tol, 'option');
+					o.value = t.key;
+					o.textContent = t.label;
+				}
+				tol.value = p.tolLetter;
+				tol.addEventListener('change', () => Actions.updatePart(part.id, { params: { ...p, tolLetter: tol.value } }));
+
+				const hint = this.createElement(this, 'div', 'hint');
+				const tolInfo = p.tolLetter ? ` ${CapCode.TOLERANCES.find(t => t.key === p.tolLetter).label.slice(3)}` : '';
+				if (!part.value)
+					hint.textContent = 'Type a value above (e.g. 100n or 0.1µ), or the code printed on the capacitor (e.g. 104).';
+				else if (pf === null) {
+					hint.textContent = `"${part.value}" is not a capacitance – add a unit like p, n or µ.`;
+					hint.classList.add('warn');
+				} else if (!enc) {
+					hint.textContent = `${part.value} is outside what a three-digit code can show.`;
+					hint.classList.add('warn');
+				} else {
+					const meaning = `${enc.digits} × 10${PerfCapCode.#sup(enc.exp)} pF = ${CapCode.format(enc.digits * 10 ** enc.exp)}${tolInfo}`;
+					hint.textContent = enc.exact ? meaning : `${part.value} needs more than two digits, so the code is rounded: ${meaning}.`;
+					hint.classList.toggle('warn', !enc.exact);
+				}
+				return this;
+			}
+		}
+		customElements.define('perf-cap-code', PerfCapCode);
+	</script>
+
+	<!-- #endregion -->
+	<!-- #region Properties -->
+
+	<style>
+		perf-props {
+			display: block;
+			overflow-y: auto;
+			background-color: var(--panel-color);
+			border-left: 1px solid var(--line-color);
+			padding: 0.6em 0.8em;
+		}
+
+		perf-props h3 {
+			margin: 0.2em 0 0.6em 0;
+			font-size: 1.05em;
+		}
+
+		perf-props .sub {
+			color: var(--muted-color);
+			font-weight: normal;
+			font-size: 0.9em;
+		}
+
+		perf-props .fields {
+			display: grid;
+			grid-template-columns: auto 1fr;
+			gap: 0.4em 0.6em;
+			align-items: center;
+			margin-bottom: 0.8em;
+		}
+
+		perf-props .fields input,
+		perf-props .fields select,
+		perf-props .fields textarea {
+			min-width: 0;
+			width: 100%;
+			box-sizing: border-box;
+		}
+
+		perf-props .fields textarea {
+			grid-column: 1 / -1;
+			min-height: 7em;
+			resize: vertical;
+		}
+
+		perf-props .full {
+			grid-column: 1 / -1;
+		}
+
+		perf-props .hint {
+			grid-column: 1 / -1;
+			color: var(--muted-color);
+			font-size: 0.85em;
+		}
+
+		perf-props .buttons {
+			display: flex;
+			flex-wrap: wrap;
+			gap: 0.3em;
+			margin: 0.4em 0 0.8em 0;
+		}
+
+		perf-props .buttons button {
+			padding: 0.2em 0.7em;
+		}
+
+		perf-props .swatches {
+			display: flex;
+			flex-wrap: wrap;
+			gap: 0.3em;
+			margin-bottom: 0.8em;
+		}
+
+		perf-props .swatches button {
+			width: 1.6em;
+			height: 1.6em;
+			border-radius: 50%;
+			border: 1px solid #0006;
+			padding: 0;
+		}
+
+		perf-props .swatches button.active {
+			outline: 2px solid var(--accent-color);
+			outline-offset: 2px;
+		}
+
+		perf-props table {
+			border-collapse: collapse;
+			width: 100%;
+			margin-bottom: 0.8em;
+		}
+
+		perf-props td {
+			padding: 0.15em 0;
+		}
+
+		perf-props td:last-child {
+			text-align: right;
+		}
+
+		perf-props td.bad {
+			color: var(--warning-color);
+			font-weight: bold;
+		}
+
+		perf-props .keys td:first-child {
+			font-family: Consolas, monospace;
+			font-size: 0.9em;
+			white-space: nowrap;
+			padding-right: 0.8em;
+		}
+
+		perf-props .keys td:last-child {
+			text-align: left;
+		}
+	</style>
+
+	<script>
+		// The right-hand panel: properties of the selection, or the layout settings and statistics when nothing is selected.
+		// Fields take effect on 'change' (Enter or leaving the field).
+		class PerfProps extends ControlBase {
+
+			#form;
+			#stats;
+
+			init() {
+				this.#form = this.createElement(this, 'div');
+				this.#stats = this.createElement(this, 'div');
+				this.onDataChanged(() => this.render());
+				this.onEditor('selection', () => this.render());
+				this.onEditor('state', () => this.#renderColors());
+				this.onEditor('analysis', () => this.#renderStats());
+				this.render();
+			}
+
+			render() {
+				if (!Store.doc)
+					return;
+				const focusKey = document.activeElement?.closest?.('perf-props') ? document.activeElement.dataset.key : null;
+				this.#form.replaceChildren();
+				const parts = Editor.selectedParts(), wires = Editor.selectedWires();
+				if (parts.length + wires.length === 0)
+					this.#renderLayout();
+				else if (parts.length === 1 && !wires.length)
+					this.#renderPart(parts[0]);
+				else if (wires.length === 1 && !parts.length)
+					this.#renderWire(wires[0]);
+				else
+					this.#renderMany(parts, wires);
+				this.#renderStats();
+				if (focusKey)
+					this.#form.querySelector(`[data-key="${focusKey}"]`)?.focus();
+			}
+
+			#field(parent, label, key, tag = 'input', type = 'text') {
+				const l = this.createElement(parent, 'label');
+				l.textContent = label;
+				const f = this.createElement(parent, tag);
+				if (tag === 'input')
+					f.type = type;
+				f.id = Store.newId('f');
+				f.dataset.key = key;
+				l.htmlFor = f.id;
+				return f;
+			}
+
+			#buttons(list) {
+				const div = this.createElement(this.#form, 'div', 'buttons');
+				for (const [text, title, onClick] of list) {
+					const b = this.createElement(div, 'button');
+					b.type = 'button';
+					b.textContent = text;
+					b.title = title;
+					b.addEventListener('click', onClick);
+				}
+				return div;
+			}
+
+			#heading(text, sub) {
+				const h = this.createElement(this.#form, 'h3');
+				h.textContent = text;
+				if (sub)
+					this.createElement(h, 'div', 'sub').textContent = sub;
+			}
+
+			#renderLayout() {
+				const doc = Store.doc;
+				this.#heading('Layout');
+				const f = this.createElement(this.#form, 'div', 'fields');
+				const name = this.#field(f, 'Name', 'name');
+				name.value = doc.name;
+				name.addEventListener('change', () => Actions.rename(name.value));
+				const cols = this.#field(f, 'Width (holes)', 'cols', 'input', 'number');
+				const rows = this.#field(f, 'Height (holes)', 'rows', 'input', 'number');
+				for (const [input, v] of [[cols, doc.board.cols], [rows, doc.board.rows]]) {
+					Object.assign(input, { min: 2, max: 200, value: v });
+					input.addEventListener('change', () => {
+						const c = Math.round(cols.value), r = Math.round(rows.value);
+						if (c >= 2 && r >= 2 && c <= 200 && r <= 200 && Actions.resizeBoard(c, r))
+							return;
+						cols.value = doc.board.cols;
+						rows.value = doc.board.rows;
+					});
+				}
+				this.createElement(f, 'div', 'hint').textContent =
+					`The hole grid is ${mm(doc.board.cols - 1)} × ${mm(doc.board.rows - 1)} from outer hole to outer hole. Columns are A, B, C …, rows 1, 2, 3 …`;
+			}
+
+			#renderPart(part) {
+				const def = Footprints.get(part.type), p = Footprints.params(part);
+				this.#heading(def.name, Footprints.summary(part));
+				const f = this.createElement(this.#form, 'div', 'fields');
+				const ref = this.#field(f, 'Reference', 'ref');
+				ref.value = part.ref;
+				ref.addEventListener('change', () => Actions.updatePart(part.id, { ref: ref.value.trim() }));
+				const value = this.#field(f, def.valueLabel, 'value');
+				value.value = part.value;
+				value.addEventListener('change', () => Actions.updatePart(part.id, { value: Values.normalize(part.type, value.value) }));
+				for (const [key, spec] of Object.entries(def.params ?? {})) {
+					if (spec.hidden)
+						continue;
+					let input;
+					if (spec.kind === 'select') {
+						input = this.#field(f, spec.label, key, 'select');
+						for (const o of spec.options) {
+							const opt = this.createElement(input, 'option');
+							opt.value = o.v;
+							opt.textContent = o.label;
+						}
+					} else if (spec.kind === 'textarea') {
+						input = this.#field(f, spec.label, key, 'textarea');
+						input.previousSibling.classList.add('full');
+					} else {
+						input = this.#field(f, spec.label, key, 'input', spec.kind === 'int' ? 'number' : 'text');
+						if (spec.kind === 'int')
+							Object.assign(input, { min: spec.min, max: spec.max });
+					}
+					input.value = p[key];
+					input.addEventListener('change', () => {
+						const v = spec.kind === 'text' || spec.kind === 'textarea' ? input.value : spec.kind === 'int' ? Math.round(input.value) : input.value;
+						Actions.updatePart(part.id, { params: { ...p, [key]: v } });
+					});
+				}
+				if (part.type === 'res' || part.type === 'res_v')
+					this.#form.appendChild(document.createElement('perf-colour-code')).show(part);
+				if (part.type === 'cap_cer' || part.type === 'cap_film')
+					this.#form.appendChild(document.createElement('perf-cap-code')).show(part);
+				if (part.type === 'module')
+					this.createElement(f, 'div', 'hint').textContent =
+						'One name per pin, separated by commas or line breaks: pin 1 is top left (square), then down the left row and up the right row.';
+				this.createElement(f, 'div', 'hint').textContent = `Pin 1 is in ${Layout.holeName(part.x, part.y)}.`;
+				this.#buttons([
+					['⟲', 'Rotate anticlockwise (Shift+R)', () => Actions.rotate(-1)],
+					['⟳', 'Rotate clockwise (R)', () => Actions.rotate(1)],
+					['Duplicate', 'Make a copy (Ctrl+D)', () => Actions.duplicate()],
+					['Delete', 'Delete (Del)', () => Actions.deleteSelection()],
+				]);
+			}
+
+			#renderWire(w) {
+				this.#heading('Wire', `${Layout.holeName(w.x1, w.y1)} → ${Layout.holeName(w.x2, w.y2)}, ${Layout.wireLength(w).toFixed(1)} mm`);
+				this.#colors(w.color);
+				this.#buttons([
+					['Duplicate', 'Make a copy (Ctrl+D)', () => Actions.duplicate()],
+					['Delete', 'Delete (Del)', () => Actions.deleteSelection()],
+				]);
+			}
+
+			#renderMany(parts, wires) {
+				this.#heading(`${parts.length + wires.length} selected`, `${parts.length} parts, ${wires.length} wires`);
+				if (wires.length)
+					this.#colors(wires.every(w => w.color === wires[0].color) ? wires[0].color : null);
+				this.#buttons([
+					...(parts.length ? [['⟳', 'Rotate each part clockwise (R)', () => Actions.rotate(1)]] : []),
+					['Duplicate', 'Make a copy (Ctrl+D)', () => Actions.duplicate()],
+					['Delete', 'Delete (Del)', () => Actions.deleteSelection()],
+				]);
+				this.createElement(this.#form, 'div', 'hint').textContent = 'Drag one of the selected items to move them together, or use the arrow keys.';
+			}
+
+			#colors(current) {
+				const div = this.createElement(this.#form, 'div', 'swatches');
+				for (const c of Store.WIRE_COLORS) {
+					const b = this.createElement(div, 'button');
+					b.type = 'button';
+					b.title = c.label;
+					b.style.backgroundColor = c.v;
+					b.classList.toggle('active', c.v === current);
+					b.addEventListener('click', () => Actions.setWireColor(c.v));
+				}
+			}
+
+			#renderColors() { } // the toolbar colour does not affect the panel
+
+			#renderStats() {
+				this.#stats.replaceChildren();
+				const a = Editor.analysis, doc = Store.doc;
+				if (!a || Editor.selection.size)
+					return;
+				this.createElement(this.#stats, 'h3').textContent = 'Overview';
+				const t = this.createElement(this.#stats, 'table');
+				const row = (label, value, bad = false) => {
+					const tr = this.createElement(t, 'tr');
+					this.createElement(tr, 'td').textContent = label;
+					const td = this.createElement(tr, 'td', bad ? 'bad' : null);
+					td.textContent = value;
+				};
+				row('Parts', doc.parts.length);
+				row('Wires', doc.wires.length);
+				row('Total wire length', `${(a.wireLength / 10).toFixed(1)} cm`);
+				row('Connections between pins', a.netCount);
+				row('Crossings', a.crossings.length, a.crossings.length > 0);
+				row('Loose wire ends', a.dangling.length, a.dangling.length > 0);
+				row('Wires over pins/ends', a.overPins.length, a.overPins.length > 0);
+				row('Wires under parts', a.underParts.length, a.underParts.length > 0);
+				this.createElement(this.#stats, 'h3').textContent = 'Shortcuts';
+				const keys = this.createElement(this.#stats, 'table', 'keys');
+				for (const [k, text] of [
+					['V / W', 'Select / Wire'], ['R, Shift+R', 'Rotate'], ['Del', 'Delete'], ['Arrows', 'Move selection one hole'], ['Shift+drag end', 'Move one wire end only'],
+					['Ctrl+D', 'Duplicate'], ['Ctrl+A', 'Select all'], ['Ctrl+Z / Y', 'Undo / redo'], ['Ctrl+S', 'Save file'],
+					['T', 'Labels on/off'], ['F', 'Show the whole board'],
+					['Wheel', 'Zoom'], ['Right/middle drag', 'Pan (also Space+drag)'], ['Esc', 'Cancel / deselect'],
+				]) {
+					const tr = this.createElement(keys, 'tr');
+					this.createElement(tr, 'td').textContent = k;
+					this.createElement(tr, 'td').textContent = text;
+				}
+			}
+		}
+		customElements.define('perf-props', PerfProps);
+	</script>
+
+	<!-- #endregion -->
+	<!-- #region Popup Module -->
+
+	<script>
+		// New module: pin count, width and description. "Place" starts placing it with the mouse.
+		class PopupModule extends PopupBase {
+
+			#preset;
+			#value;
+			#rows;
+			#n;
+			#spacing;
+			#w;
+			#l;
+			#names;
+			#size;
+			#note;
+			#offsets = {};
+
+			build() {
+				this.caption = 'New module';
+				this.#preset = this.addField(this.body, 'Preset', 'select');
+				const groups = new Map();
+				Footprints.MODULE_PRESETS.forEach((p, i) => {
+					let parent = this.#preset;
+					if (p.group) {
+						if (!groups.has(p.group)) {
+							groups.set(p.group, this.createElement(this.#preset, 'optgroup'));
+							groups.get(p.group).label = p.group;
+						}
+						parent = groups.get(p.group);
+					}
+					const o = this.createElement(parent, 'option');
+					o.value = i;
+					o.textContent = p.label;
+				});
+				this.#preset.addEventListener('change', () => this.#applyPreset(Footprints.MODULE_PRESETS[this.#preset.value]));
+				this.#note = this.createElement(this.body, 'div', 'hint');
+				this.#value = this.addField(this.body, 'Description');
+				this.#value.placeholder = 'e.g. ESP32 or TMC2208';
+				this.#rows = this.addField(this.body, 'Rows', 'select');
+				for (const [v, label] of [[2, '2 rows'], [1, '1 row']]) {
+					const o = this.createElement(this.#rows, 'option');
+					o.value = v;
+					o.textContent = label;
+				}
+				this.#n = this.addField(this.body, 'Pins per row', 'input', 'number');
+				Object.assign(this.#n, { min: 1, max: 60 });
+				this.#spacing = this.addField(this.body, 'Width (holes)', 'input', 'number');
+				Object.assign(this.#spacing, { min: 1, max: 60 });
+				this.#w = this.addField(this.body, 'Body width (mm)', 'input', 'number');
+				this.#l = this.addField(this.body, 'Body length (mm)', 'input', 'number');
+				for (const el of [this.#w, this.#l])
+					Object.assign(el, { min: 0, max: 300, placeholder: '0 = fit to the pins' });
+				this.#size = this.createElement(this.body, 'div', 'hint');
+				for (const el of [this.#rows, this.#n, this.#spacing])
+					el.addEventListener('input', () => this.#updateSize());
+				const hint = this.createElement(this.body, 'div', 'hint');
+				hint.textContent = 'The width is the distance between the two pin rows in holes (e.g. 6 = 15.24 mm for an Arduino Nano). '
+					+ 'With one row it is the depth of the module. The body size is across and along the pin rows; it is drawn centred on the pins. '
+					+ 'Measure your own module – the same kind of module comes in several widths.';
+				const l = this.createElement(this.body, 'label', 'full');
+				l.textContent = 'Pin names (optional)';
+				this.#names = this.createElement(this.body, 'textarea', 'full');
+				this.#names.id = Store.newId('f');
+				l.htmlFor = this.#names.id;
+				this.#names.rows = 4;
+				this.#names.placeholder = 'EN, MS1, MS2, …  (pin 1 top left, down the left row and up the right row; "-" = no pin)';
+				this.addButton(this.footer, 'Cancel', () => this.close());
+				this.addButton(this.footer, 'Place', () => this.#place());
+			}
+
+			refresh() {
+				this.#preset.value = 0;
+				this.#applyPreset(Footprints.MODULE_PRESETS[0]);
+			}
+
+			#applyPreset(p) {
+				this.#value.value = p.value;
+				this.#rows.value = p.params.rows;
+				this.#n.value = p.params.n;
+				this.#spacing.value = p.params.spacing;
+				this.#w.value = p.params.w || '';
+				this.#l.value = p.params.l || '';
+				this.#offsets = { offW: p.params.offW ?? 0, offL: p.params.offL ?? 0 };
+				this.#names.value = p.params.names ?? '';
+				this.#note.textContent = p.note;
+				this.#note.hidden = !p.note;
+				this.#updateSize();
+			}
+
+			#updateSize() {
+				const n = Math.round(this.#n.value) || 0, s = Math.round(this.#spacing.value) || 0, rows = Number(this.#rows.value);
+				this.#size.textContent = `${rows * n} pins in total · ${mm(n - 1)} between first and last pin in a row · ${mm(s)} ${rows == 2 ? 'between the rows' : 'deep'}`;
+			}
+
+			#place() {
+				const n = Math.round(this.#n.value), spacing = Math.round(this.#spacing.value);
+				if (!(n >= 1 && n <= 60 && spacing >= 1 && spacing <= 60))
+					return this.showMessage('Pins per row and width must be between 1 and 60.', true);
+				const size = el => Math.max(0, Math.min(300, Math.round(el.value) || 0));
+				Editor.place({
+					type: 'module', value: this.#value.value.trim(),
+					params: { rows: Number(this.#rows.value), n, spacing, w: size(this.#w), l: size(this.#l), ...this.#offsets, names: this.#names.value },
+				});
+				this.close();
+			}
+		}
+		customElements.define('popup-module', PopupModule);
+	</script>
+
+	<!-- #endregion -->
+	<!-- #region Popup Parts list -->
+
+	<style>
+		popup-bom table {
+			grid-column: 1 / -1;
+			border-collapse: collapse;
+		}
+
+		popup-bom th,
+		popup-bom td {
+			text-align: left;
+			padding: 0.25em 0.8em 0.25em 0;
+			border-bottom: 1px solid var(--line-color);
+			vertical-align: top;
+		}
+
+		popup-bom td.n {
+			text-align: right;
+		}
+
+		popup-bom .popupBody {
+			user-select: text;
+		}
+	</style>
+
+	<script>
+		class PopupBom extends PopupBase {
+
+			static HEADER = ['Qty', 'Component', 'Package', 'Value', 'References'];
+
+			#table;
+			#rows = [];
+
+			build() {
+				this.caption = 'Parts list';
+				this.#table = this.createElement(this.body, 'table');
+				this.addButton(this.footer, 'Copy', async () => {
+					const ok = await FileHelper.copyText(this.#text('\t'));
+					this.showMessage(ok ? 'Copied – can be pasted into a spreadsheet.' : 'Could not copy.', !ok);
+				});
+				this.addButton(this.footer, 'Save CSV', () => FileHelper.download(Store.fileName().replace(/\.perf\.json$/, '') + ' parts.csv', '﻿' + this.#text(',', true), 'text/csv'));
+				this.addButton(this.footer, 'Close', () => this.close());
+			}
+
+			refresh() {
+				this.#rows = Actions.bom();
+				this.#table.replaceChildren();
+				const head = this.createElement(this.#table, 'tr');
+				for (const h of PopupBom.HEADER)
+					this.createElement(head, 'th').textContent = h;
+				for (const r of this.#rows) {
+					const tr = this.createElement(this.#table, 'tr');
+					this.createElement(tr, 'td', 'n').textContent = r.refs.length;
+					this.createElement(tr, 'td').textContent = r.name;
+					this.createElement(tr, 'td').textContent = r.summary;
+					this.createElement(tr, 'td').textContent = r.value;
+					this.createElement(tr, 'td').textContent = r.refs.join(', ');
+				}
+				if (!this.#rows.length)
+					this.showMessage('There are no parts on the board yet.');
+			}
+
+			#text(sep, quote = false) { // tabs for the clipboard, commas and quotes for CSV
+				const clean = s => quote ? `"${String(s).replace(/"/g, '""')}"` : String(s).replace(/[\t\r\n]+/g, ' ');
+				return [PopupBom.HEADER, ...this.#rows.map(r => [r.refs.length, r.name, r.summary, r.value, r.refs.join(', ')])]
+					.map(row => row.map(clean).join(sep)).join('\r\n');
+			}
+		}
+		customElements.define('popup-bom', PopupBom);
+	</script>
+
+	<!-- #endregion -->
+	<!-- #region App -->
+
+	<style>
+		html,
+		body {
+			position: absolute;
+			inset: 0;
+			margin: 0;
+			padding: 0;
+			font-family: Arial;
+			font-size: 14px;
+			color: var(--font-color);
+			user-select: none;
+			background-color: var(--background-color);
+		}
+
+		perf-app {
+			position: absolute;
+			inset: 0;
+			display: grid;
+			grid-template-columns: 15em 1fr 19em;
+			grid-template-rows: auto 1fr auto;
+		}
+
+		perf-app>* {
+			min-width: 0;
+			min-height: 0;
+		}
+
+		perf-toolbar,
+		perf-status {
+			grid-column: 1 / -1;
+		}
+
+		@media print {
+
+			perf-toolbar,
+			perf-palette,
+			perf-props,
+			perf-status {
+				display: none !important;
+			}
+
+			perf-app {
+				display: block;
+				position: static;
+			}
+		}
+	</style>
+
+	<script>
+		// The editor frame and the keyboard shortcuts
+		class PerfApp extends ControlBase {
+
+			init() {
+				window.addEventListener('keydown', e => this.#key(e));
+			}
+
+			#key(e) {
+				if (e.target.closest?.('input, textarea, select') || document.querySelector('dialog[open]'))
+					return;
+				const board = this.querySelector('perf-board');
+				const ctrl = e.ctrlKey || e.metaKey, k = e.key.toLowerCase();
+				const arrows = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] };
+				let handled = true;
+				if (ctrl && k === 'z' && !e.shiftKey)
+					Store.undo();
+				else if (ctrl && (k === 'y' || k === 'z'))
+					Store.redo();
+				else if (ctrl && k === 's')
+					Actions.saveFile();
+				else if (ctrl && k === 'o')
+					Actions.openFile();
+				else if (ctrl && k === 'd')
+					Actions.duplicate();
+				else if (ctrl && k === 'a')
+					Actions.selectAll();
+				else if (ctrl || e.altKey)
+					handled = false;
+				else if (e.key === 'Escape') {
+					if (board.cancel())
+						return;
+					if (Editor.placing)
+						Editor.setTool(Editor.tool);
+					else if (Editor.tool === 'wire')
+						Editor.setTool('select');
+					else
+						Editor.clearSelection();
+				} else if (e.key === 'Delete' || e.key === 'Backspace')
+					Actions.deleteSelection();
+				else if (arrows[e.key]) {
+					const [dx, dy] = arrows[e.key];
+					Actions.move(dx, dy);
+				} else if (k === 'r')
+					Actions.rotate(e.shiftKey ? -1 : 1);
+				else if (k === 'v')
+					Editor.setTool('select');
+				else if (k === 'w' || k === 'l')
+					Editor.setTool('wire');
+				else if (k === 't')
+					Editor.set('showLabels', !Editor.showLabels);
+				else if (k === 'f')
+					board.fit();
+				else if (k === '+')
+					board.zoom(1.25);
+				else if (k === '-')
+					board.zoom(0.8);
+				else
+					handled = false;
+				if (handled)
+					e.preventDefault();
+			}
+		}
+		customElements.define('perf-app', PerfApp);
+
+		Store.load();
+	</script>
+
+	<!-- #endregion -->
+</head>
+
+<body>
+	<perf-app>
+		<perf-toolbar></perf-toolbar>
+		<perf-palette></perf-palette>
+		<perf-board></perf-board>
+		<perf-props></perf-props>
+		<perf-status></perf-status>
+	</perf-app>
+	<popup-module></popup-module>
+	<popup-bom></popup-bom>
+</body>
+
+</html>
